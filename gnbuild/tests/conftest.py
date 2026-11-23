@@ -19,6 +19,7 @@ needs_curl = pytest.mark.skipif(shutil.which("curl") is None, reason="curl not i
 needs_axel = pytest.mark.skipif(shutil.which("axel") is None, reason="axel not installed")
 needs_aria2c = pytest.mark.skipif(shutil.which("aria2c") is None, reason="aria2c not installed")
 needs_bsdtar = pytest.mark.skipif(shutil.which("bsdtar") is None, reason="bsdtar not installed")
+needs_clang = pytest.mark.skipif(shutil.which("clang") is None, reason="clang not installed")
 needs_gn = pytest.mark.skipif(shutil.which("gn") is None, reason="gn not installed")
 needs_ninja = pytest.mark.skipif(shutil.which("ninja") is None, reason="ninja not installed")
 needs_cmake = pytest.mark.skipif(shutil.which("cmake") is None, reason="cmake not installed")
@@ -164,7 +165,7 @@ def tarball(files: dict[str, str], top: str = "lib") -> bytes:
 
 def write_recipe(
     repo: Path, name: str, versions: dict, url: str = ".", *, kind: str = "source",
-    extra: str = "", **default,
+    entry: str = "BUILD.gn", extra: str = "", **default,
 ) -> Path:
     """Write <repo>/<first letter>/<name>/gnb.toml.
 
@@ -174,7 +175,10 @@ def write_recipe(
     """
     directory = repo / name[0] / name
     directory.mkdir(parents=True, exist_ok=True)
-    text = f'[package]\nname = "{name}"\nkind = "{kind}"\n[version.default]\nurl = "{url}"\n'
+    text = (
+        f'[package]\nname = "{name}"\nkind = "{kind}"\n[version.default]\nurl = "{url}"\n'
+        f'entry = "{entry}"\n'
+    )
     for key, value in default.items():
         text += f'{key} = "{value}"\n'
     text += extra

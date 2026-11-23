@@ -2,7 +2,7 @@
 
 中文参考。英文参考为 `README.md`，随本仓库与源码发行包一并提供。
 
-gnb 是基于 GN 和 Ninja 的包构建工具。当前 `gnbuild` 包提供 TOML 解析、语义版本选择、把依赖求解为构建计划，以及负责配置、构建、清理输出目录的构建后端（`GNBackend`、`CMakeBackend`、`MesonBackend`）。要求 Python >= 3.11，仅依赖标准库。版本保持 0.1.3。
+gnb 是基于 GN 和 Ninja 的包构建工具。当前 `gnbuild` 包提供 TOML 解析、语义版本选择、把依赖求解为构建计划，以及负责配置、构建、清理输出目录的构建后端（`GNBackend`、`CMakeBackend`、`MesonBackend`）。要求 Python >= 3.11，仅依赖标准库。版本保持 0.1.4。
 
 `gnbuild.plan.tomlparse` 提供加载函数 `load_project(root)`、`load_profile(path)`、`load_recipe(root)`；数据类型 `Dependency`、`Project`、`Profile`、`Recipe`、`RecipeVersion` 及 `select_version(recipe, spec)`、`pin_version(recipe, key)` 位于 `gnbuild.plan.inputs`；表结构校验位于 `gnbuild.plan.validate`。`gnbuild.plan.semver` 提供 `Constraint(parts, op)`、`SortKey`、`parse_constraint(spec)`、`satisfies(rule, version)`、`highest_satisfying(spec, versions)`。
 
@@ -24,7 +24,7 @@ gnb package list|fetch|clean|remove ...   # 别名：p
 
 ## 构建后端
 
-工程本身始终由 GN 构建。每个包由其配方 `entry` 选定的后端构建：`BUILD.gn` 并入工程的 GN 图（options 变为 GN args）；`CMakeLists.txt` 和 `meson.build` 是黑盒：一个 GN action 运行包自己的 ninja，并把其公开的编译选项、头文件目录和库暴露给 GN 使用方（CMake 通过注入的导出模块回读；meson 由配方的 `exports` 表声明，因为 `meson introspect` 分不出公开与私有选项）。`gnb config` 先执行各包的配置步骤（cmake 或 meson），再执行 `gn gen`，在 OUT 中写入 `.gn` 和 `packages/<name>/BUILD.gn`；`--skip` 只写计划。`gnb build` 先刷新这些注册文件，再依次用各 CMake/meson 包自己的 ninja 构建它们（输出实时显示），最后运行工程的 ninja；`-j N` 传给它启动的每个 ninja（缺省用 ninja 自己的默认值）。`-c` 先清理，再按 `gnb config` 记录在 `build.json` 里的参数（工程目录、profile、缓存、`--configs`/`--options`，以及下载用的 `-x`/`-j`）重新规划并重新配置，所以对 `gnb.toml`、profile、配方的修改会生效；输入有误时在清理之前就报错。不带 `-c` 时，`gnb build` 发现 `gnb.toml`、profile、配方或 toolchain 文件自 `gnb config` 以来变过，就报错，需要重新运行 `gnb config`。`gnb clean` 清除产物但保留配置。gn、ninja、cmake、meson 都从 `PATH` 查找，缺失时报错并指明工具名。
+工程本身始终由 GN 构建。每个包由其配方 `entry` 选定的后端处理（预编译库的 `entry` 也是 `BUILD.gn`，用来描述那些没人构建的文件）：`BUILD.gn` 并入工程的 GN 图（options 变为 GN args）；`CMakeLists.txt` 和 `meson.build` 是黑盒：一个 GN action 运行包自己的 ninja，并把其公开的编译选项、头文件目录和库暴露给 GN 使用方（CMake 通过注入的导出模块回读；meson 由配方的 `exports` 表声明，因为 `meson introspect` 分不出公开与私有选项）。`gnb config` 先执行各包的配置步骤（cmake 或 meson），再执行 `gn gen`，在 OUT 中写入 `.gn` 和 `packages/<name>/BUILD.gn`；`--skip` 只写计划。`gnb build` 先刷新这些注册文件，再依次用各 CMake/meson 包自己的 ninja 构建它们（输出实时显示），最后运行工程的 ninja；`-j N` 传给它启动的每个 ninja（缺省用 ninja 自己的默认值）。`-c` 先清理，再按 `gnb config` 记录在 `build.json` 里的参数（工程目录、profile、缓存、`--configs`/`--options`，以及下载用的 `-x`/`-j`）重新规划并重新配置，所以对 `gnb.toml`、profile、配方的修改会生效；输入有误时在清理之前就报错。不带 `-c` 时，`gnb build` 发现 `gnb.toml`、profile、配方或 toolchain 文件自 `gnb config` 以来变过，就报错，需要重新运行 `gnb config`。`gnb clean` 清除产物但保留配置。gn、ninja、cmake、meson 都从 `PATH` 查找，缺失时报错并指明工具名。
 
 ### 交叉编译
 
@@ -81,7 +81,9 @@ cflags = ["-Os"]
 FEATURE = true
 ```
 
-`[profile] launcher`（编译器启动器，如 `ccache`）在 `gnb config` 时解析并记入 `build.json`：省略则在 `PATH` 中依次找 `sccache`、`ccache`，都没有则不用；`""` 表示禁用；指定的启动器不在 `PATH` 中时 `config` 失败。配方的 `[package]` 只有 `name` 和 `kind`（`source` 或 `binary`，默认 `source`）。
+`[profile] launcher`（编译器启动器，如 `ccache`）在 `gnb config` 时解析并记入 `build.json`：省略则在 `PATH` 中依次找 `sccache`、`ccache`，都没有则不用；`""` 表示禁用；指定的启动器不在 `PATH` 中时 `config` 失败。配方的 `[package]` 有 `name`、`kind`（`source`、`binary` 或 `library`，默认 `source`）和可选的 `license`（字符串，如 `"MIT"`，gnb 不解释它；`gnb config -v` 和 `build.json` 会显示）。
+
+选定的版本记录在 `build.json` 里，`gnb build -c` 重新规划时会保留它们：只要约束仍允许，包就保持原版本，所以配方出了新版本不会改变只是清理重建的构建。要升级，就在 `gnb.toml` 里抬高约束，或重新运行 `gnb config`（它选最新的）。
 
 已知 `${project_dir}`、`${pkgdir}`、`${srcdir}`、`${version}` 按节点来源展开，未知字面变量保持原样。仓库支持本地/file 路径、Git 和带校验的 HTTP manifest；远程仓库缓存在包缓存的 `repos/` 下；包源码由 `gnb config`（除非 `--skip`）和 `gnb package fetch` 取入缓存。Git 仓库需要 Git，扩展归档格式需要可选的 `bsdtar`。
 
@@ -146,7 +148,7 @@ ar = "ar"
 sysroot = "arm-none-eabi"   # 可选
 ```
 
-CMake 和 meson 从这份定义取得工具（它们自己认识编译器）。只有 GN 需要 `style`：GN 文件 `gnbuild/backends/gn/templates/styles/<style>.gni`，它知道该编译器的命令行和文件命名（`libx.a`、`x.elf`；Windows 目标为 `x.exe`，Emscripten 为 `x.wasm`）。文件名不属于 toolchain 的配置。别的编译器系列（MSVC、IAR）就是另一个风格文件。
+CMake 和 meson 从这份定义取得工具（它们自己认识编译器）。只有 GN 需要 `style`：GN 文件 `gnbuild/backends/gn/templates/styles/<style>.gni`，它知道该编译器的命令行和文件命名（`libx.a`、`x.elf`；Windows 目标为 `x.exe`，Emscripten 为 `x.wasm`）。文件名不属于 toolchain 的配置。内置风格有 `gcc`（GCC、clang、Emscripten 配 GNU ld 或 lld）和 `darwin`（clang 配 Apple ld：整链库用 `-force_load`，共享库为 `.dylib`，可执行文件无扩展名）；别的编译器系列（MSVC、IAR）就是另一个风格文件。
 
 各作用域及优先级见[配置解析](#配置解析)。
 
@@ -179,10 +181,11 @@ configs = { defines = ["FEATURE"] }
 [package]
 name = "mylib"                 # 必须与目录名一致
 kind = "source"                # 或 "binary"（工具）、"library"（预编译库）
+license = "MIT"                # 可选，自由文本
 
 [version.default]              # 所有版本的模板
 url = "https://example.org/mylib-${version}.tar.gz"
-entry = "CMakeLists.txt"       # 决定后端：BUILD.gn（默认）、CMakeLists.txt、meson.build
+entry = "CMakeLists.txt"       # 必填：由 BUILD.gn、CMakeLists.txt 或 meson.build 构建
 
 [version."1.2.0"]              # 具体版本，逐字段覆盖 default
 hash = "..."                   # sha256（归档）或 tag/完整 commit ID（Git）
@@ -196,22 +199,31 @@ libs = ["mylib"]               # `default` 暴露的库目标（CMake 可省略�
 - Git 只接受 tag 或完整 commit ID，不认分支名，因此分支永远无法劫持 tag 检出。
 - 包可用 `[version.default.deps.<name>]` 依赖其他包（形状与工程的 `[deps]` 相同）。
 - `kind = "binary"` 表示 gnb 不构建这个包，只获取：没有后端，也不注册 `BUILD.gn`。它的用途取决于被如何引用。**工具**（编译器、`ninja`、`cmake`）写 `exports.bindirs`（相对解压后包目录的目录，如 `["bin"]`），这些目录在 `gnb config`、`gnb build`、`gnb clean` 运行期间放到 `PATH` 最前，把包写进某个 `[deps]` 即可。**工具链**是在配方旁带 `toolchain.toml` 文件的包，由 profile 用 `toolchain = "@name"` 引用。
-- `kind = "library"` 是预编译库：头文件加库文件，没有人构建它，例如供应商 SDK。它像 CMake 包一样注册进 GN（「在 BUILD.gn 中引用包」一节里的 config 和 group），但没有 action。文件和使用要求写在 `exports`：`libs`（相对解压后包目录的文件，或绝对路径；每个文件成为一个目标，名字是去掉 `lib` 前缀和扩展名的文件名，`lib/libvendor.a` 就是 `vendor`）、`include_dirs`（目录，同样相对）、`defines`、`cflags`、`ldflags`、`system_libs`。依赖其中任何一个库的目标会链接全部库：它们同属一个 SDK、互相需要，GN 又把静态库放在一个组里链接，所以顺序无所谓。既无 `libs` 又无 `include_dirs` 的包会被拒绝；只有 `include_dirs` 时是名字与包相同的仅头文件目标。文件或目录不存在时 `gnb config` 就报错。
-- 与工具不同，库按 profile 的**目标平台**选择（`[platform]`，省略时为宿主），因为它要链接进 profile 所构建的东西。它的 `platform` 表带每个目标的文件，其中的 `exports` 叠加在版本自己的 `exports` 上（同名键替换）：
+- `kind = "library"` 是预编译库：头文件加库文件，没有人构建它，例如供应商 SDK。它自带 `BUILD.gn`（放在配方旁，`entry = "${pkgdir}/BUILD.gn"`；或跟文件一起，`entry = "BUILD.gn"`），用它说明"用这个包需要什么、要链接什么"——不生成任何文件，也不加 action：
+
+```gn
+# 包自己的 BUILD.gn
+config("vendor_public") {
+  include_dirs = [ "include" ]                     # 相对这个 BUILD.gn
+  defines = [ "VENDOR_STATIC" ]
+  libs = [ "lib/libvendor.a", "lib/libhelper.a" ]  # SDK 里的文件，按链接顺序
+}
+
+group("vendor") {
+  public_configs = [ ":vendor_public" ]
+}
+```
+
+  它的 `exports.libs` 指定 `gnb_package("vendor") {}` 指的是哪些目标（这里是 `vendor`）；不写就用包名。GN 能表达的它都能表达：按目标的 config、`if (target_os == "win")`、`solibs`、`frameworks`。路径相对这个 `BUILD.gn`；放在配方旁（`${pkgdir}`）的文件用 `exec_script("${gnb_template_dir}/package_info.py", ...)` 取解压目录，与包脚本同一机制。
+- 与工具不同，库按 profile 的**目标平台**选择（`[platform]`，省略时为宿主），因为它要链接进 profile 所构建的东西。它的 `platform` 表只给每个目标的 `url`/`hash`（一份 `BUILD.gn` 描述所有平台，分支写在 `target_os`/`target_cpu` 上）：
 
 ```toml
-[version.default.exports]
-include_dirs = ["include"]
-defines = ["VENDOR_STATIC"]
-
 [version."1.0.0".platform.none-arm]
 url = "https://example.org/sdk-arm.tar.xz"
 hash = "..."
-[version."1.0.0".platform.none-arm.exports]
-libs = ["lib/libvendor.a"]
 ```
 
-目标没有条目时报错，并列出目标和配方里已有的条目。
+  目标没有条目时报错，并列出目标和配方里已有的条目。
 - 工具的版本可带按**宿主**（运行 gnb 的机器）划分的 `platform` 表，其中的 `url` 和 `hash` 替换该版本自己的值，因为工具按平台发布。键是 profile `[platform]` 词汇的 `<os>-<cpu>`（`linux-x64`、`mac-arm64`、`win-x64` 等）。带 `platform` 表的包必须有当前宿主的条目，否则 `gnb config` 报错并列出已有的宿主。这里是宿主，不是 profile `[platform]` 的目标。
 
 ```toml
@@ -230,7 +242,9 @@ cflags = ["-pthread"]
 system_libs = ["m"]
 ```
 
-GN 包（entry 为 `BUILD.gn`）用普通的 `exports = ["gnlib"]` 目标名列表，或如上在 `exports` 表里写 `libs`。
+GN 包与预编译库（entry 为 `BUILD.gn`）用普通的 `exports = ["gnlib"]` 目标名列表，或如上在 `exports` 表里写 `libs`。
+
+`exports` 表可用 `libs`、`include_dirs`、`defines`、`cflags`、`ldflags`、`system_libs`（二进制包另有 `bindirs`）；各后端只用它能用的键，其余忽略。这些是**使用**这个包的人所需的要求——它的头文件要什么才能编译、它的库要什么才能链接——不是它自己构建时用的 flags（那些已经烘进归档里）。头文件需要 `-pthread` 或 `-std=c++17`、静态库需要 `-Wl,-z,defs` 的包，都在这里声明。
 
 ## 包携带的脚本
 
@@ -299,7 +313,7 @@ executable("app") {
 }
 ```
 
-`gnb_package`（来自 `gnbuild/backends/gn/templates/package.gni`）指向 `gnb config` 生成的 `<out>/packages/<name>/BUILD.gn`。对 CMake 或 meson 包，该文件含一个 GN action（包构建出库时）、每个导出库两个 `config` 和一个 `group`，以及 `default` 组。action 的输出是库文件，depfile 列出包自己的构建读过的全部文件，所以修改包的源码或头文件会触发重建。包的构建方式见[构建后端](#构建后端)。
+`gnb_package`（来自 `gnbuild/backends/gn/templates/package.gni`）指向 `gnb config` 生成的 `<out>/packages/<name>/BUILD.gn`。对 CMake 或 meson 包，该文件含一个 GN action（包构建出库时）、每个导出库三个 `config` 和一个 `group`，以及含全部导出目标的 `default` 组；`gnb_package("x") {}` 就是这个组，所以包自己不必再写一个。action 的输出是库文件，depfile 列出包自己的构建读过的全部文件，所以修改包的源码或头文件会触发重建。包的构建方式见[构建后端](#构建后端)。
 
 ## 输出与缓存布局
 

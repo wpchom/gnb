@@ -61,6 +61,7 @@ class GNBackend(BuildBackend):
             "gnb_target_os": profile.target.os,
             "gnb_target_cpu": profile.target.cpu,
             "gnb_target_triple": profile.target.triple,
+            "gnb_toolchain_style": profile.toolchain.style,
             "gnb_cc_launcher": self.launcher,
         }
         options = {**package_args, **plan.project.options}  # the project's own options win

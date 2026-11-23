@@ -33,6 +33,8 @@ def _describe(plan: Plan) -> None:
             f"package  {name}@{package.version} kind={package.kind} "
             f"backend={package.backend} deps={package.deps}"
         )
+        if package.license:
+            log.result(f"  license: {package.license}")
         log.result(f"  source: {package.root}")
         log.result(f"  configs: {package.configs}")
         log.result(f"  options: {package.options}")

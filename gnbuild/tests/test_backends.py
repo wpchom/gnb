@@ -11,14 +11,13 @@ import pytest
 import gnbuild
 from gnbuild import GnbError, utils
 from gnbuild.backends.meson import meson_list, meson_string
-from gnbuild.backends.prebuilt import target_name
 from gnbuild.backends.project import OutputDir
 from gnbuild.plan import Plan
 
 from .conftest import (
     CALC_MAIN, CMAKE_CALC, GN_STAR, MESH_MAIN, MESON_MESH, STAR_MAIN, needs_arm_gcc, needs_cc,
-    needs_cmake, needs_emcc, needs_gn, needs_meson, needs_ninja, write_files, write_native_project,
-    write_project, write_recipe,
+    needs_clang, needs_cmake, needs_emcc, needs_gn, needs_meson, needs_ninja, write_files,
+    write_native_project, write_project, write_recipe,
 )
 
 pytestmark = [needs_gn, needs_ninja, needs_cc]
@@ -357,6 +356,17 @@ class TestMeson:
         )
         code, _, err = gnb(capsys, "config", "out", "-b", project)
         assert code == 2 and "nope" in err and "mesh" in err
+
+    def test_the_recipes_link_options_reach_the_consumer(self, capsys, work):
+        exports = MESH_EXPORTS + '\nldflags = ["-Wl,-z,defs"]'
+        project = write_native_project(
+            work / "app",
+            {"mesh": {"files": MESON_MESH, "entry": "meson.build", "exports": exports}},
+            MESH_MAIN,
+        )
+        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        registered = (work / "out" / "packages" / "mesh" / "BUILD.gn").read_text()
+        assert "-Wl,-z,defs" in registered
 
     def test_meson_must_be_installed(self, capsys, work, monkeypatch):
         project = self.meson_project(work)
@@ -706,6 +716,7 @@ class TestProject:
         gnb(capsys, "config", "out", "-b", project, "-p", profile)
         dotfile = (work / "out" / ".gn").read_text()
         assert 'gnb_project_profile = "p"' in dotfile and 'gnb_cc_launcher = ""' in dotfile
+        assert 'gnb_toolchain_style = "gcc"' in dotfile
         assert 'cflags = ["-Os", "-DQ=\\"x\\""]' in dotfile and "PROJ = true" in dotfile
         assert gnb(capsys, "build", work / "out")[0] == 0
 
@@ -845,6 +856,53 @@ class TestBinaryPackage:
         recipe.write_text(recipe.read_text().replace('["bin"]', '["../bin"]'))
         code, _, err = gnb(capsys, "config", "out", "-b", project, "-p", profile)
         assert code == 2 and "bindirs" in err
+
+
+@needs_gn
+@needs_clang
+class TestDarwinStyle:
+    """Another style, to prove a style is enough: Apple ld has no --start-group, shared
+    libraries are `.dylib` and executables have no extension. Only `gn gen` runs (no Apple
+    linker here), so the ninja files say what a build would do."""
+
+    def project(self, work):
+        root = write_project(work / "app", "[deps.x]\n")
+        sdk = root / "third_party" / "x"
+        # only `gn gen` runs here, so the package just has to register a target
+        write_files(sdk, {
+            "BUILD.gn": 'group("x") {\n}\n',
+            "main.c": "int main(void) { return 0; }\n",
+        })
+        recipe = write_recipe(
+            root / "packages", "x", {"1.0.0": ""}, url=str(sdk), entry="BUILD.gn"
+        )
+        (recipe / "gnb.toml").write_text(
+            '[package]\nname = "x"\nkind = "library"\n'
+            f'[version.default]\nurl = "{sdk}"\nentry = "BUILD.gn"\n'
+            '[version."1.0.0"]\n'
+        )
+        write_files(root, {
+            "BUILD.gn": 'gnb_package("x") {}\n\n'
+                        'executable("app") {\n  sources = [ "main.c" ]\n'
+                        '  deps = [ ":x" ]\n}\n',
+        })
+        toolchain = work / "clang-darwin.toml"
+        toolchain.write_text('cc = "clang"\ncxx = "clang++"\nar = "ar"\nstyle = "darwin"\n')
+        profile = work / "mac.toml"
+        profile.write_text(
+            '[profile]\nname = "mac"\ntoolchain = "clang-darwin.toml"\nlauncher = ""\n'
+            '[platform]\nos = "mac"\ncpu = "x64"\ntriple = "x86_64-apple-darwin"\n'
+        )
+        return root, profile
+
+    def test_a_shared_library_is_a_dylib_and_an_executable_has_no_extension(
+        self, capsys, work
+    ):
+        root, profile = self.project(work)
+        assert gnb(capsys, "config", "out", "-b", root, "-p", profile)[0] == 0
+        toolchain = (work / "out" / "toolchain.ninja").read_text()
+        assert ".dylib" in toolchain and "-install_name,@rpath/" in toolchain
+        assert ".elf" not in toolchain
 
 
 class TestPackageGni:
@@ -1033,12 +1091,15 @@ executable("app") {
                 root_toml.read_text() + "[deps.lvgl.options]\n"
                 'LV_BUILD_CONF_PATH = "${project_dir}/lv_conf.h"\n'
             )
-        # a headers-only library stands in for LVGL: it registers the `lvgl` target
+        # a headers-only library stands in for LVGL: its BUILD.gn registers the `lvgl` target
+        write_files(work / "lvgl", {
+            "BUILD.gn": 'config("lvgl_public") {\n  include_dirs = [ "include" ]\n}\n'
+                        'group("lvgl") {\n  public_configs = [ ":lvgl_public" ]\n}\n',
+        })
         recipe = write_recipe(
             root / "packages", "lvgl", {"1.0.0": ""}, url=str(work / "lvgl"), kind="library",
             extra=(
                 'scripts = ["${pkgdir}/lvgl_image.gni", "${pkgdir}/lvgl_font.gni"]\n'
-                '[version.default.exports]\ninclude_dirs = ["include"]\n'
             ),
         )
         for name in LVGL_FILES:
@@ -1165,34 +1226,41 @@ executable("app") {
         assert "npx not found" in capfd.readouterr().err
 
 
-@pytest.mark.parametrize(
-    "file, expected",
-    [
-        ("lib/libvendor.a", "vendor"), ("libvendor.so", "vendor"), ("a/vendor.lib", "vendor"),
-        ("lib/libm.a", "m"), ("lib/lib.a", "lib"), ("libfoo.tar.a", "foo.tar"),
-    ],
-)
-def test_a_library_file_is_exposed_without_its_prefix_and_extension(file, expected):
-    assert target_name(file) == expected
-
-
 class TestPrebuiltLibrary:
-    """`kind = "library"`: the SDK's own `.a` files are linked, nothing is built."""
+    """`kind = "library"`: files that are already built, described by the package's BUILD.gn."""
 
-    HEADER = (
-        "#ifndef VENDOR_H\n#define VENDOR_H\nint vendor_value(void);\n"
-        "#ifndef VENDOR_STATIC\n#error \"an exports define did not reach the consumer\"\n#endif\n"
-        "#endif\n"
-    )
+    HEADER = "#ifndef VENDOR_H\n#define VENDOR_H\nint vendor_value(void);\n#endif\n"
     MAIN = (
         '#include <stdio.h>\n#include "vendor.h"\n'
+        '#ifndef VENDOR_STATIC\n#error "a define of the package did not reach the consumer"\n'
+        '#endif\n'
         'int main(void) { printf("%d\\n", vendor_value()); return 0; }\n'
     )
+    # the package's own file: what a consumer of the SDK needs, and what to link
+    SDK_GN = """config("vendor_public") {
+  include_dirs = [ "include" ]
+  defines = [ "VENDOR_STATIC" ]
+  libs = [ "lib/libvendor.a", "lib/libhelper.a" ]
+}
 
-    def sdk(self, work):
+group("vendor") {
+  public_configs = [ ":vendor_public" ]
+}
+"""
+    HEADERS_ONLY_GN = """config("vendor_public") {
+  include_dirs = [ "include" ]
+}
+
+group("vendor") {
+  public_configs = [ ":vendor_public" ]
+}
+"""
+
+    def sdk(self, work, build_gn=None):
         """A vendor SDK on disk: libvendor.a needs libhelper.a, so the order matters."""
         sdk = work / "sdk"
         write_files(sdk, {
+            "BUILD.gn": build_gn or self.SDK_GN,
             "include/vendor.h": self.HEADER,
             "h.c": "int helper_value(void) { return 40; }\n",
             "v.c": (
@@ -1206,27 +1274,21 @@ class TestPrebuiltLibrary:
             subprocess.run(["ar", "rcs", archive, sdk / f"{library}.o"], check=True)
         return sdk
 
-    def project(self, work, libs='["lib/libvendor.a", "lib/libhelper.a"]', extra=""):
-        sdk = self.sdk(work)
+    def project(self, work, build_gn=None, body=""):
+        sdk = self.sdk(work, build_gn)
         root = write_project(work / "app", "[deps.vendor]\n")
         write_files(root / "packages" / "v" / "vendor", {"gnb.toml": (
             '[package]\nname = "vendor"\nkind = "library"\n'
-            f'[version.default]\nurl = "{sdk}"\n'
-            '[version.default.exports]\ninclude_dirs = ["include"]\ndefines = ["VENDOR_STATIC"]\n'
-            f'{extra}[version."1.0.0"]\n'
-            f'[version."1.0.0".platform.{self.platform_key()}.exports]\nlibs = {libs}\n'
+            f'[version.default]\nurl = "{sdk}"\nentry = "BUILD.gn"\n'
+            '[version."1.0.0"]\n'
         )})
         write_files(root, {
             "main.c": self.MAIN,
-            "BUILD.gn": 'gnb_package("vendor") {\n}\n\nexecutable("app") {\n'
-                        '  sources = [ "main.c" ]\n  deps = [ ":vendor" ]\n}\n',
+            "BUILD.gn": f'gnb_package("vendor") {{\n{body}}}\n\n'
+                        'executable("app") {\n  sources = [ "main.c" ]\n'
+                        '  deps = [ ":vendor" ]\n}\n',
         })
         return root
-
-    @staticmethod
-    def platform_key():
-        from gnbuild.plan import target
-        return target.host_key()
 
     def test_the_consumer_links_the_sdk_libraries_and_gets_its_usage_requirements(
         self, capsys, work
@@ -1236,9 +1298,12 @@ class TestPrebuiltLibrary:
         build(capsys, work / "out")
         assert program(work / "out") == "42"  # vendor_value() needs helper_value()
         registered = (work / "out" / "packages" / "vendor" / "BUILD.gn").read_text()
-        assert "action(" not in registered and "VENDOR_STATIC" in registered
+        # nothing is built for the package; the files come from its own BUILD.gn
+        assert "action(" not in registered
+        assert "/sdk:vendor" in registered  # the package's own BUILD.gn
+        assert "VENDOR_STATIC" not in registered
 
-    def test_naming_one_library_still_links_the_ones_it_needs(self, capsys, work):
+    def test_naming_the_exported_target_links_the_package(self, capsys, work):
         project = self.project(work)
         build_gn = project / "BUILD.gn"
         build_gn.write_text(
@@ -1248,45 +1313,10 @@ class TestPrebuiltLibrary:
         )
         assert gnb(capsys, "config", "out", "-b", project)[0] == 0
         build(capsys, work / "out")
-        assert program(work / "out") == "42"  # libvendor.a alone leaves helper_value undefined
-
-    def test_the_order_of_the_libraries_does_not_matter_to_the_link(self, capsys, work):
-        # GN links static libraries inside a --start-group, so mutual references resolve
-        project = self.project(work, libs='["lib/libhelper.a", "lib/libvendor.a"]')
-        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
-        build(capsys, work / "out")
         assert program(work / "out") == "42"
 
-    @pytest.mark.parametrize(
-        "libs, message",
-        [
-            ('["lib/libnope.a"]', "library 'lib/libnope.a' is not a file"),
-            ('["lib/libvendor.a", "other/libvendor.a"]', "two libraries are named 'vendor'"),
-        ],
-    )
-    def test_a_bad_library_list_fails_at_config(self, capsys, work, libs, message):
-        project = self.project(work, libs=libs)
-        (work / "sdk" / "other").mkdir()
-        (work / "sdk" / "other" / "libvendor.a").write_bytes(b"!<arch>\n")
-        code, _, err = gnb(capsys, "config", "out", "-b", project)
-        assert code == 2 and message in err
-
-    def test_a_missing_include_dir_fails_at_config(self, capsys, work):
-        project = self.project(work)
-        recipe = project / "packages" / "v" / "vendor" / "gnb.toml"
-        recipe.write_text(recipe.read_text().replace('["include"]', '["nope"]'))
-        code, _, err = gnb(capsys, "config", "out", "-b", project)
-        assert code == 2 and "include_dir 'nope' is not a directory" in err
-
-    def test_a_package_without_libs_or_headers_is_refused(self, capsys, work):
-        project = self.project(work, libs="[]")
-        recipe = project / "packages" / "v" / "vendor" / "gnb.toml"
-        recipe.write_text(recipe.read_text().replace('include_dirs = ["include"]\n', ""))
-        code, _, err = gnb(capsys, "config", "out", "-b", project)
-        assert code == 2 and "must declare exports libs" in err
-
     def test_a_headers_only_library_is_a_target_named_like_the_package(self, capsys, work):
-        project = self.project(work, libs="[]")
+        project = self.project(work, build_gn=self.HEADERS_ONLY_GN)
         (project / "main.c").write_text(
             '#include <stdio.h>\n#include "vendor.h"\nint main(void) { puts("hdr"); return 0; }\n'
         )

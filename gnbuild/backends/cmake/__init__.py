@@ -171,6 +171,6 @@ def _target_of(name: str, records: dict[str, list[str]]) -> TargetInterface:
         ],
         ldflags=records.get("link_option", []),
         lib_dirs=records.get("link_dir", []),
-        system_libs=records.get("syslib", []),
+        libs=records.get("syslib", []),
         link_deps=[safe_name(dep) for dep in records.get("link", [])],
     )

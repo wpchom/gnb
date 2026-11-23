@@ -154,6 +154,7 @@ class MesonBackend(ExternalBackend):
             targets[lib] = TargetInterface(
                 name=lib, artifact=artifact, include_dirs=include_dirs,
                 defines=expanded("defines"), cflags=expanded("cflags"),
-                system_libs=expanded("system_libs"),
+                ldflags=expanded("ldflags"), libs=expanded("system_libs"),
             )
-        return Interface(targets, libs)
+        result = Interface(targets, libs)
+        return result

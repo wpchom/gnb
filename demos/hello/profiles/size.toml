@@ -3,4 +3,5 @@ name = "size"
 toolchain = "gcc"
 
 [configs]
-cflags = ["-Os"]
+cflags = ["-Os", "-ffunction-sections", "-fdata-sections"]
+ldflags = ["-Wl,--gc-sections"]

@@ -14,11 +14,13 @@ _NONE = type(None)
 
 
 def backend_for(kind: str, entry: str) -> str | None:
-    """The backend that builds a package: by entry file name; None for binary or unknown."""
+    """The backend that handles a package: by entry file name; None for binary or unknown.
+
+    `kind = "library"` is a package whose files are already built, described by a `BUILD.gn`
+    (like a GN package, without building anything), so the entry decides it too.
+    """
     if kind == "binary":
         return None
-    if kind == "library":
-        return "prebuilt"
     return {"BUILD.gn": "gn", "CMakeLists.txt": "cmake", "meson.build": "meson"}.get(
         Path(entry).name
     )
@@ -134,13 +136,14 @@ class PackageNode(_Node):
     options: dict
     deps: list[str]
     scripts: list[str]  # absolute paths of the GN files the package ships
-    # "gn" | "cmake" | "meson" | "prebuilt" | None (binary or unknown entry)
+    license: str  # the recipe's `[package] license`, "" when it names none
+    # "gn" | "cmake" | "meson" | None (binary or unknown entry)
     backend: str | None = None
     _types: ClassVar = {
         "recipe": str, "kind": str, "version": str, "url": str, "hash": str,
         "root": str, "out": str, "entry": str, "exports": (dict, list),
         "configs": dict, "options": dict, "deps": list, "scripts": list,
-        "backend": (str, _NONE),
+        "license": str, "backend": (str, _NONE),
     }
     _string_lists: ClassVar = ("deps", "scripts")
     _optional: ClassVar = ("backend",)

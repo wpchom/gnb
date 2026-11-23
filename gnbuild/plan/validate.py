@@ -32,8 +32,8 @@ def package_name(path: Path, name: object) -> str:
 
 
 def exports(path: Path, where: str, value: object) -> list | dict:
-    """`exports`: a plain list of target names, or a table whose keys are open (libs,
-    include_dirs, defines ...) and whose values are string lists."""
+    """`exports`: a plain list of target names, or a table of string lists. Which keys a table
+    may carry depends on the backend, so each one reads the keys it knows."""
     if isinstance(value, dict):
         for key, items in value.items():
             if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
@@ -45,7 +45,7 @@ def exports(path: Path, where: str, value: object) -> list | dict:
 
 def version_platforms(path: Path, where: str, value: object) -> dict:
     """A version's `platform` table: per `<os>-<cpu>` (target.py's names) the `url` and `hash`
-    that replace the version's own, and `exports` that add to its own."""
+    that replace the version's own."""
     table_fields(path, where, value, {"*"})
     for key, entry in value.items():
         os_name, _, cpu = key.partition("-")
@@ -56,13 +56,9 @@ def version_platforms(path: Path, where: str, value: object) -> dict:
                 f"{', '.join(platform_target.CPUS)}"
             )
         entry_where = f'{where}."{key}"'
-        table_fields(path, entry_where, entry, {"url", "hash", "exports"})
+        table_fields(path, entry_where, entry, {"url", "hash"})
         for field, text in entry.items():
-            if field == "exports":
-                if not isinstance(text, dict):
-                    raise GnbError(f"{path}: {entry_where} exports must be a table")
-                exports(path, f"{entry_where}.exports", text)
-            elif not isinstance(text, str):
+            if not isinstance(text, str):
                 raise GnbError(f"{path}: {entry_where} {field} must be a string")
     return value
 

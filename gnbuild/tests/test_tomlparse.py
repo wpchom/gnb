@@ -125,17 +125,17 @@ url = "https://x/lib-${version}.zip"
 entry = "CMakeLists.txt"
 [version.default.exports]
 libs = ["lib"]
-a = ["1"]
+defines = ["FROM_DEFAULT"]
 [version."1.0.0"]
 hash = "abc"
 [version."1.0.0".exports]
-a = ["2"]
+defines = ["FROM_PIN"]
 ''')
         package = tp.load_recipe(directory)
         version = inputs.pin_version(package, "1.0.0")
         assert version.url == "https://x/lib-1.0.0.zip"
         assert (version.hash, version.entry) == ("abc", "CMakeLists.txt")
-        assert version.exports == {"libs": ["lib"], "a": ["2"]}
+        assert version.exports == {"libs": ["lib"], "defines": ["FROM_PIN"]}
 
     def test_pin_does_not_alias_the_recipe(self, tmp_path):
         write_recipe(tmp_path, "lib", {"1.0.0": ""}, url=".")
@@ -159,6 +159,13 @@ a = ["2"]
         write_recipe(tmp_path, "lib", {"1.0.0": ""})
         with pytest.raises(GnbError, match="no version matching"):
             inputs.select_version(tp.load_recipe(tmp_path / "l" / "lib"), "^9")
+
+    def test_the_license_is_read_and_defaults_to_none(self, tmp_path):
+        write_recipe(tmp_path, "lib", {"1.0.0": ""})
+        assert tp.load_recipe(tmp_path / "l" / "lib").license == ""
+        path = tmp_path / "l" / "lib" / "gnb.toml"
+        path.write_text(path.read_text().replace("[version", 'license = "MIT"\n[version', 1))
+        assert tp.load_recipe(tmp_path / "l" / "lib").license == "MIT"
 
     def test_pin_rejects_unknown_keys_and_default(self, tmp_path):
         write_recipe(tmp_path, "lib", {"1.0.0": ""})
@@ -194,6 +201,7 @@ a = ["2"]
             ),
             ('[package]\nname = "lib"\n[version.default]\nurl = "."\nexports = [1]\n', "exports"),
             ('[package]\n[version.default]\nurl = "."\n', "name is required"),
+            ('[package]\nname = "lib"\nlicense = 7\n[version.default]\nurl = "."\n', "license"),
         ],
     )
     def test_rejects(self, tmp_path, text, message):
@@ -244,19 +252,45 @@ class TestPlatform:
             inputs.pin_version(tp.load_recipe(directory), "1.0.0")
 
 
+class TestExportsShape:
+    """`exports` is a plain list of targets or a table of string lists; which keys a backend
+    uses is its own business, and a key it does not use is ignored."""
+
+    def test_an_exports_value_must_be_a_list_of_strings(self, tmp_path):
+        directory = tmp_path / "lib"
+        directory.mkdir(exist_ok=True)
+        (directory / "gnb.toml").write_text(
+            '[package]\nname = "lib"\n[version.default]\nurl = "x"\nentry = "CMakeLists.txt"\n'
+            '[version.default.exports]\nlibs = 1\n'
+        )
+        with pytest.raises(GnbError, match="libs must be a list of strings"):
+            tp.load_recipe(directory)
+
+
+class TestSourceEntry:
+    """A source package says which build file builds it; the backend is never guessed."""
+
+    def test_a_source_package_without_an_entry_is_an_error(self, tmp_path):
+        directory = tmp_path / "lib"
+        directory.mkdir()
+        (directory / "gnb.toml").write_text(
+            '[package]\nname = "lib"\n[version.default]\nurl = "https://x/lib.tar.gz"\n'
+            'hash = "aa"\n[version."1.0.0"]\n'
+        )
+        with pytest.raises(GnbError, match="has no entry"):
+            inputs.pin_version(tp.load_recipe(directory), "1.0.0")
+
+
 class TestLibraryPlatform:
     """A library is linked into what the profile builds for, so its `platform` table is
     selected by the target, not by the host."""
 
     RECIPE = (
         '[package]\nname = "lib"\nkind = "library"\n'
-        '[version.default]\nurl = "https://x/sdk.tar.gz"\n'
+        '[version.default]\nurl = "https://x/sdk.tar.gz"\nentry = "BUILD.gn"\n'
         '[version.default.exports]\ninclude_dirs = ["include"]\ndefines = ["BASE"]\n'
         '[version."1.0.0".platform.none-arm]\nhash = "aa"\n'
-        '[version."1.0.0".platform.none-arm.exports]\nlibs = ["lib/libarm.a"]\n'
         '[version."1.0.0".platform.linux-x64]\nurl = "https://x/host.tar.gz"\nhash = "bb"\n'
-        '[version."1.0.0".platform.linux-x64.exports]\nlibs = ["lib/libhost.a"]\n'
-        'defines = ["HOST"]\n'
     )
 
     def pin(self, tmp_path, monkeypatch, wanted: Target, host="linux-x64"):
@@ -269,14 +303,11 @@ class TestLibraryPlatform:
     def test_a_cross_target_picks_its_entry_whatever_the_host_is(self, tmp_path, monkeypatch):
         version = self.pin(tmp_path, monkeypatch, Target("none", "arm"), host="mac-arm64")
         assert (version.url, version.hash) == ("https://x/sdk.tar.gz", "aa")
-        assert version.exports == {
-            "include_dirs": ["include"], "defines": ["BASE"], "libs": ["lib/libarm.a"],
-        }
+        assert version.exports == {"include_dirs": ["include"], "defines": ["BASE"]}
 
     def test_without_a_cross_target_the_host_entry_is_used(self, tmp_path, monkeypatch):
         version = self.pin(tmp_path, monkeypatch, Target())
         assert (version.url, version.hash) == ("https://x/host.tar.gz", "bb")
-        assert version.exports["libs"] == ["lib/libhost.a"]
 
     def test_a_target_without_an_entry_names_the_target_and_the_choices(
         self, tmp_path, monkeypatch
@@ -284,19 +315,42 @@ class TestLibraryPlatform:
         with pytest.raises(GnbError, match=r"for the target \(wasm-wasm32\).*linux-x64, none-arm"):
             self.pin(tmp_path, monkeypatch, Target("wasm", "wasm32"))
 
-    def test_an_entry_exports_must_be_a_table_of_string_lists(self, tmp_path):
+
+class TestLibraryEntry:
+    """A library ships no build system: a `BUILD.gn` describes the files it already has."""
+
+    def load(self, tmp_path, text):
         directory = tmp_path / "l" / "lib"
         directory.mkdir(parents=True)
-        for text, message in (
-            ('exports = ["a"]\n', "exports must be a table"),
-            ("[version.default.platform.none-arm.exports]\nlibs = 1\n", "libs must be a list"),
-        ):
-            (directory / "gnb.toml").write_text(
-                '[package]\nname = "lib"\nkind = "library"\n[version.default]\nurl = "."\n'
-                "[version.default.platform.none-arm]\n" + text
+        (directory / "gnb.toml").write_text(text)
+        return tp.load_recipe(directory)
+
+    def test_a_library_without_an_entry_is_an_error(self, tmp_path):
+        recipe = self.load(
+            tmp_path,
+            '[package]\nname = "lib"\nkind = "library"\n[version.default]\n'
+            'url = "https://x/sdk.tar.gz"\n[version."1.0.0"]\n',
+        )
+        with pytest.raises(GnbError, match="a library package names its build file"):
+            inputs.pin_version(recipe, "1.0.0")
+
+    def test_a_library_entry_must_be_a_build_gn(self, tmp_path):
+        recipe = self.load(
+            tmp_path,
+            '[package]\nname = "lib"\nkind = "library"\n[version.default]\n'
+            'url = "https://x/sdk.tar.gz"\nentry = "CMakeLists.txt"\n[version."1.0.0"]\n',
+        )
+        with pytest.raises(GnbError, match="described by a BUILD.gn"):
+            inputs.pin_version(recipe, "1.0.0")
+
+    def test_a_platform_entry_carries_only_url_and_hash(self, tmp_path):
+        with pytest.raises(GnbError, match="unknown field.*exports"):
+            self.load(
+                tmp_path,
+                '[package]\nname = "lib"\nkind = "library"\n[version.default]\n'
+                'url = "https://x/sdk.tar.gz"\nentry = "BUILD.gn"\n'
+                '[version.default.platform.none-arm.exports]\nlibs = ["lib/libarm.a"]\n',
             )
-            with pytest.raises(GnbError, match=message):
-                tp.load_recipe(directory)
 
 
 class TestToolchainFile:

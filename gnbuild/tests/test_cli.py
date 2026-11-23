@@ -237,6 +237,22 @@ class TestBuild:
         assert gnb(capsys, "build", "out", "-c")[0] == 0
         assert Plan.load(work / "out").download == DownloadSettings("http://127.0.0.1:9", 3)
 
+    def test_clean_keeps_the_versions_until_a_constraint_moves_past_them(
+        self, capsys, work, calls
+    ):
+        root = write_project(work / "local", "[deps.loc]\n")
+        write_recipe(root / "packages", "loc", {"1.0.0": ""}, url="src")
+        (root / "packages" / "l" / "loc" / "src").mkdir()
+        gnb(capsys, "config", "out", "-b", str(root))
+        (work / "out" / "build.ninja").write_text("")
+        write_recipe(root / "packages", "loc", {"1.0.0": "", "2.0.0": ""}, url="src")
+        assert gnb(capsys, "build", "out", "-c")[0] == 0
+        assert Plan.load(work / "out").packages["loc"].version == "1.0.0"  # 2.0.0 exists
+        gnb_toml = root / "gnb.toml"
+        gnb_toml.write_text(gnb_toml.read_text().replace("[deps.loc]", '[deps.loc]\nversion = "2"'))
+        assert gnb(capsys, "build", "out", "-c")[0] == 0
+        assert Plan.load(work / "out").packages["loc"].version == "2.0.0"
+
     def test_clean_with_an_invalid_input_cleans_nothing(self, capsys, work, project, calls):
         gnb(capsys, "config", "out", "-b", str(project), "--skip")
         (work / "out" / "build.ninja").write_text("")

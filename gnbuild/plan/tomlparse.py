@@ -29,13 +29,16 @@ may depend on other packages:
     [version.default]
     url = "..."                       # git, archive or local path
     hash = "..."                      # sha256 (archive) or rev (git)
-    entry = "BUILD.gn"                # optional; ${srcdir}-relative,
-                                      # ${pkgdir}/... with the package, or
-                                      # BUILD.gn when unset
+    entry = "BUILD.gn"                # required for a source package: the build file that
+                                      # builds it (BUILD.gn, CMakeLists.txt, meson.build),
+                                      # ${srcdir}-relative or ${pkgdir}/... with the package;
+                                      # a library package names its describing BUILD.gn
 
     scripts = ["${pkgdir}/tools.gni"] # GN files imported into every BUILD.gn: templates and
                                       # their scripts are the package's own business
 
+    # what a *consumer* of the package needs (not how the package itself was built):
+    # exported targets, and the flags/defines/dirs its headers and library ask of them
     [version.default.exports]
     libs = ["target", ...]            # exported targets: optional for cmake, required for meson
 
@@ -225,7 +228,7 @@ def load_recipe(root: Path) -> Recipe:
     validate.table_fields(path, GNB_TOML, data, {"package", "version"})
 
     package = data.get("package", {})
-    validate.table_fields(path, "[package]", package, {"name", "kind"})
+    validate.table_fields(path, "[package]", package, {"name", "kind", "license"})
     if "name" not in package:
         raise GnbError(f"{path}: [package] name is required")
     name = validate.package_name(path, package["name"])
@@ -236,6 +239,10 @@ def load_recipe(root: Path) -> Recipe:
     kind = package.get("kind", "source")
     if kind not in ("source", "binary", "library"):
         raise GnbError(f"{path}: kind must be source, binary or library, got {kind!r}")
+
+    license = package.get("license", "")
+    if not isinstance(license, str):
+        raise GnbError(f"{path}: [package] license must be a string")
 
     raw = data.get("version", {})
     if not isinstance(raw, dict):
@@ -279,4 +286,4 @@ def load_recipe(root: Path) -> Recipe:
             ),
         )
 
-    return Recipe(name=name, kind=kind, versions=versions)
+    return Recipe(name=name, kind=kind, versions=versions, license=license)

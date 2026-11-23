@@ -58,13 +58,13 @@ class RecipeVersion:
     version: str = ""  # the resolved key (empty on raw package tables)
     url: str = ""
     hash: str = ""
-    entry: str = ""  # build entry: bare path defaults to ${srcdir}, unset
-    # resolves to BUILD.gn; ${pkgdir}/... ships with the package
+    entry: str = ""  # the build file: bare path defaults to ${srcdir}, ${pkgdir}/... ships
+    # with the package; required for source (any build file) and library (a BUILD.gn)
     exports: list | dict | None = None  # list: GN targets; dict: interface
     deps: dict[str, Dependency] | None = None  # other packages this needs
     configs: dict | None = None
     scripts: list[str] | None = None  # GN files the package ships; imported into every BUILD.gn
-    # "<os>-<cpu>" -> {"url", "hash"} that replace the above and {"exports"} that adds to it
+    # "<os>-<cpu>" -> {"url", "hash"} that replace the above
     platform: dict | None = None
 
 
@@ -73,6 +73,7 @@ class Recipe:
     name: str
     kind: str  # "source" | "binary" | "library"
     versions: dict[str, RecipeVersion]  # "default" = fallback, pins = keys
+    license: str = ""  # what the package is distributed under, as the recipe words it
 
 
 def select_version(
@@ -106,20 +107,29 @@ def pin_version(
     url, digest = selected.url or base.url, selected.hash or base.hash
     platforms = {**(base.platform or {}), **(selected.platform or {})}
     if platforms:
-        entry = _platform_entry(recipe, key, platforms, profile_target)
-        url, digest = entry.get("url") or url, entry.get("hash") or digest
-        if "exports" in entry:
-            exports = {**exports, **entry["exports"]} if isinstance(exports, dict) else (
-                entry["exports"]
-            )
+        chosen = _platform_entry(recipe, key, platforms, profile_target)
+        url, digest = chosen.get("url") or url, chosen.get("hash") or digest
     if not url:
         raise GnbError(f"{recipe.name}: version {key!r} has no url")
+    entry = selected.entry or base.entry
+    if recipe.kind in ("source", "library") and not entry:
+        # the entry names what builds or describes the package; the backend is not guessed
+        raise GnbError(
+            f"{recipe.name}: version {key!r} has no entry; a {recipe.kind} package names its "
+            "build file (BUILD.gn, CMakeLists.txt or meson.build)"
+        )
+    if recipe.kind == "library" and Path(entry).name != "BUILD.gn":
+        # a library ships no build system of its own; its BUILD.gn describes the files
+        raise GnbError(
+            f"{recipe.name}: version {key!r}: a library package is described by a BUILD.gn, "
+            f"not {Path(entry).name!r}"
+        )
     return RecipeVersion(
         version=key,
         url=url.replace("${version}", key),
         hash=digest,
         exports=deepcopy(exports),
-        entry=selected.entry or base.entry or "BUILD.gn",
+        entry=entry,
         deps=deepcopy({**(base.deps or {}), **(selected.deps or {})}),
         configs=deepcopy({**(base.configs or {}), **(selected.configs or {})}),
         scripts=list(selected.scripts if selected.scripts is not None else base.scripts or []),

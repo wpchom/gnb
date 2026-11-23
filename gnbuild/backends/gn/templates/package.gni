@@ -2,7 +2,8 @@
 #
 # Every package (GN, CMake, meson) is registered under
 #   ${gnb_output_dir}/packages/<name>/
-# with one group per exported target plus a "default" group of all of them.
+# with one group per exported target plus a "default" group of all of them (gnb writes it;
+# a package does not declare its own).
 #
 #   gnb_package("mylib") {}                    # everything the package exports
 #   gnb_package("mylib") { deps = [ "a" ] }    # only the exported target "a"
@@ -11,15 +12,18 @@
 #     configs = [ "b_public" ]                 # also the config "b_public" of the package
 #   }
 #
-# `deps` become public_deps, `configs` public_configs, of a group the consumer depends on.
-# A CMake or meson package has the configs `<target>_public` (what the target asks of its
-# consumers) and `<target>_link` for each target of its closure. Without `deps` it is still
+# `deps` become public_deps, `configs` public_configs, of a group the consumer
+# depends on. A CMake or meson package has the configs `<target>_public` (what
+# the target asks of its consumers) and `<target>_link` for each target of its
+# closure. Without `deps` it is still
 # the whole package that is depended on; `configs` only adds to it.
+#
 
 template("gnb_package") {
   not_needed(invoker, "*")
 
   _targets = []
+  _configs = []
   if (defined(invoker.deps)) {
     foreach(_dep, invoker.deps) {
       _targets += [ "${gnb_output_dir}/packages/${target_name}:${_dep}" ]
@@ -28,7 +32,6 @@ template("gnb_package") {
     _targets = [ "${gnb_output_dir}/packages/${target_name}:default" ]
   }
 
-  _configs = []
   if (defined(invoker.configs)) {
     foreach(_config, invoker.configs) {
       _configs += [ "${gnb_output_dir}/packages/${target_name}:${_config}" ]
@@ -72,8 +75,10 @@ template("gnb_action") {
   }
 }
 
-# The scripts that packages ship (the recipe's `scripts`, GN files), dependencies first, are
-# imported here so every BUILD.gn can call their templates. The list comes from build.json.
+# The scripts that packages ship (the recipe's `scripts`, GN files),
+# dependencies first, are
+# imported here so every BUILD.gn can call their templates. The list comes from
+# build.json.
 
 _gnb_pkg_scripts = exec_script("${gnb_template_dir}/package_info.py",
                                [

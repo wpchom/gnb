@@ -81,11 +81,13 @@ class Solver:
 
     def __init__(
         self, project: Project, profile: Profile, out: Path, cache: Cache,
-        directories: list[Path],
+        directories: list[Path], previous: dict[str, str] | None = None,
     ):
         self.project, self.profile, self.cache = project, profile, cache
         self.root, self.out = project.root.resolve(), out.resolve()
         self.directories = directories
+        # package -> version the earlier plan chose, preferred while the constraints allow it
+        self.previous = previous or {}
         self.located: dict[str, LocatedRecipe] = {}
 
     def solve(self) -> tuple[dict[str, PackageNode], list[str]]:
@@ -203,7 +205,7 @@ class Solver:
         name = unresolved[0]
         recipe = self._locate_recipe(name, requests[name]).recipe
         last_error = None
-        for key in self._candidates(name, requests[name]):
+        for key in self._preferred(name, self._candidates(name, requests[name])):
             try:
                 pinned = inputs.pin_version(recipe, key, self.profile.target)
                 return self._search({**chosen, name: pinned})
@@ -211,6 +213,15 @@ class Solver:
                 log.debug(f"{name}@{key} rejected: {error}")
                 last_error = error
         raise last_error
+
+    def _preferred(self, name, candidates):
+        """The candidates with the version of the earlier plan first; one that no longer
+        satisfies the constraints is not among them, and the newest one wins."""
+        kept = self.previous.get(name)
+        if kept not in candidates:
+            return candidates
+        log.debug(f"{name}@{kept} tried first, the version of the earlier plan")
+        return [kept, *(key for key in candidates if key != kept)]
 
     def _depths(self, graph):
         """Distance of each package from the project (direct dependencies are 0)."""
@@ -248,10 +259,10 @@ class Solver:
         source_root = sources.local_dir(url, directory, Path(values["srcdir"]), name)
         values["srcdir"] = str(source_root)
         url = utils.expand_variables(selected.url, values)
-        entry = Path(utils.expand_variables(selected.entry or "BUILD.gn", values))
-        if not entry.is_absolute():
-            entry = source_root / entry
-        entry = str(entry.resolve())
+        entry = ""  # a binary package has none: nothing builds or describes it here
+        if selected.entry:
+            path = Path(utils.expand_variables(selected.entry, values))
+            entry = str((path if path.is_absolute() else source_root / path).resolve())
         scripts = [
             str((directory / utils.expand_variables(item, values)).resolve())
             for item in selected.scripts or []
@@ -259,6 +270,7 @@ class Solver:
         return PackageNode(
             recipe=str(directory / tomlparse.GNB_TOML),
             kind=recipe.kind,
+            license=recipe.license,
             version=selected.version,
             url=url,
             hash=selected.hash,

@@ -2,7 +2,7 @@
 
 English reference. The Chinese reference is `README_CN.md`, included in this repository and the source distribution.
 
-gnb is a package build tool based on GN and Ninja. The current `gnbuild` package provides TOML parsing, semantic-version resolution, dependency solving into a build plan, and build backends (`GNBackend`, `CMakeBackend`, `MesonBackend`) that configure, build and clean the output directory. It requires Python >= 3.11 and uses the standard library. Version: 0.1.3.
+gnb is a package build tool based on GN and Ninja. The current `gnbuild` package provides TOML parsing, semantic-version resolution, dependency solving into a build plan, and build backends (`GNBackend`, `CMakeBackend`, `MesonBackend`) that configure, build and clean the output directory. It requires Python >= 3.11 and uses the standard library. Version: 0.1.4.
 
 The loaders in `gnbuild.plan.tomlparse` are `load_project(root)`, `load_profile(path)` and `load_recipe(root)`; the data types `Dependency`, `Project`, `Profile`, `Recipe` and `RecipeVersion`, with `select_version(recipe, spec)` and `pin_version(recipe, key)`, are in `gnbuild.plan.inputs`; table checks are in `gnbuild.plan.validate`. `gnbuild.plan.semver` provides `Constraint(parts, op)`, `SortKey`, `parse_constraint(spec)`, `satisfies(rule, version)` and `highest_satisfying(spec, versions)`.
 
@@ -24,7 +24,7 @@ All commands support `--help`; the top-level entry supports `--version`. `config
 
 ## Build backends
 
-The project itself is always built by GN. Each package is built by the backend its recipe `entry` selects: `BUILD.gn` joins the project's GN graph (options become GN args), `CMakeLists.txt` and `meson.build` are black boxes: one GN action runs the package's own ninja, and its public flags, include directories and libraries are exposed to GN consumers (CMake: read back through an injected export module; meson: declared in the recipe `exports` table, because `meson introspect` cannot tell public flags from private ones). `gnb config` runs each package's configure step (cmake or meson) and `gn gen`, writing `.gn` and `packages/<name>/BUILD.gn` into OUT; `--skip` only writes the plan. `gnb build` refreshes those registrations, builds each CMake/meson package first with its own ninja (output shown live), then runs the project's ninja; `-j N` is passed to every ninja it starts (default: ninja's own). `-c` cleans, then plans again from the arguments `gnb config` recorded in `build.json` (project directory, profile, cache, `--configs`/`--options`, and the proxy and connections `-x`/`-j` of the download), so edits to `gnb.toml`, the profile or the recipes take effect, and reconfigures; an invalid input is reported before anything is cleaned. Without `-c`, `gnb build` refuses a plan whose `gnb.toml`, profile, recipes or toolchain file changed since `gnb config`. `gnb clean` removes products but keeps configuration. Tools (gn, ninja, cmake, meson) are looked up on `PATH`; a missing one is an error naming it.
+The project itself is always built by GN. Each package is handled by the backend its recipe `entry` selects (a prebuilt library's `entry` is a `BUILD.gn` too, describing files nothing builds): `BUILD.gn` joins the project's GN graph (options become GN args), `CMakeLists.txt` and `meson.build` are black boxes: one GN action runs the package's own ninja, and its public flags, include directories and libraries are exposed to GN consumers (CMake: read back through an injected export module; meson: declared in the recipe `exports` table, because `meson introspect` cannot tell public flags from private ones). `gnb config` runs each package's configure step (cmake or meson) and `gn gen`, writing `.gn` and `packages/<name>/BUILD.gn` into OUT; `--skip` only writes the plan. `gnb build` refreshes those registrations, builds each CMake/meson package first with its own ninja (output shown live), then runs the project's ninja; `-j N` is passed to every ninja it starts (default: ninja's own). `-c` cleans, then plans again from the arguments `gnb config` recorded in `build.json` (project directory, profile, cache, `--configs`/`--options`, and the proxy and connections `-x`/`-j` of the download), so edits to `gnb.toml`, the profile or the recipes take effect, and reconfigures; an invalid input is reported before anything is cleaned. Without `-c`, `gnb build` refuses a plan whose `gnb.toml`, profile, recipes or toolchain file changed since `gnb config`. `gnb clean` removes products but keeps configuration. Tools (gn, ninja, cmake, meson) are looked up on `PATH`; a missing one is an error naming it.
 
 ### Cross builds
 
@@ -81,7 +81,9 @@ cflags = ["-Os"]
 FEATURE = true
 ```
 
-`[profile] launcher` (a compiler launcher such as `ccache`) is resolved when `gnb config` runs and recorded in `build.json`: omitted → `sccache`, else `ccache`, else none, found on `PATH`; `""` disables it; a named launcher missing from `PATH` fails `config`. A recipe's `[package]` takes `name` and `kind` (`source` or `binary`, default `source`).
+`[profile] launcher` (a compiler launcher such as `ccache`) is resolved when `gnb config` runs and recorded in `build.json`: omitted → `sccache`, else `ccache`, else none, found on `PATH`; `""` disables it; a named launcher missing from `PATH` fails `config`. A recipe's `[package]` takes `name`, `kind` (`source`, `binary` or `library`, default `source`) and an optional `license` (a string such as `"MIT"`, not interpreted; `gnb config -v` and `build.json` show it).
+
+Selected versions are recorded in `build.json`, and `gnb build -c` plans again keeping them: a package keeps its version while the constraints still allow it, so a newer release of a recipe does not move a build that is only cleaned. Raise the constraint in `gnb.toml`, or run `gnb config` again (it selects the newest), to move.
 
 Known `${project_dir}`, `${pkgdir}`, `${srcdir}` and `${version}` placeholders are expanded with node-specific origins; unknown literal variables are preserved. Repository lookup supports local/file directories, Git and checksum-verified HTTP manifests. Remote repositories are cached under `repos/` of the package cache; package sources are fetched into the cache by `gnb config` (unless `--skip`) and `gnb package fetch`. Git repositories require Git; extended archive formats require optional `bsdtar`.
 
@@ -146,7 +148,7 @@ ar = "ar"
 sysroot = "arm-none-eabi"   # optional
 ```
 
-CMake and meson get the tools from this definition (and recognise the compilers themselves). Only GN needs the `style`: the GN file `gnbuild/backends/gn/templates/styles/<style>.gni`, which knows the compiler's command lines and how it names files (`libx.a`, `x.elf`; `x.exe` for a Windows target, `x.wasm` for Emscripten's). File names are not part of a toolchain's configuration. Another compiler family (MSVC, IAR) is another style file.
+CMake and meson get the tools from this definition (and recognise the compilers themselves). Only GN needs the `style`: the GN file `gnbuild/backends/gn/templates/styles/<style>.gni`, which knows the compiler's command lines and how it names files (`libx.a`, `x.elf`; `x.exe` for a Windows target, `x.wasm` for Emscripten's). File names are not part of a toolchain's configuration. Built-in styles are `gcc` (GCC, clang, Emscripten and GNU ld or lld) and `darwin` (clang with Apple ld: `-force_load` for a library linked in full, `.dylib`, no executable extension); another compiler family (MSVC, IAR) is another style file.
 
 The scopes and their precedence are in [Configuration parsing](#configuration-parsing).
 
@@ -179,10 +181,12 @@ A recipe lives at `<repo>/<p>/<pkgname>/gnb.toml`, where `<p>` is the first lett
 [package]
 name = "mylib"                 # must match the directory name
 kind = "source"                # or "binary" (tools), "library" (prebuilt libraries)
+license = "MIT"                # optional, free text
 
 [version.default]              # template for every version
 url = "https://example.org/mylib-${version}.tar.gz"
-entry = "CMakeLists.txt"       # selects the backend: BUILD.gn (default), CMakeLists.txt, meson.build
+entry = "CMakeLists.txt"       # required: the build file (BUILD.gn, CMakeLists.txt or
+                               # meson.build); a library package names its BUILD.gn
 
 [version."1.2.0"]              # a pin, merged over default field by field
 hash = "..."                   # sha256 (archive) or tag/full commit ID (Git)
@@ -196,22 +200,31 @@ libs = ["mylib"]               # the library targets `default` exposes (optional
 - Git pins are tags or full commit IDs; branch names are never accepted, so a branch can never hijack a tag checkout.
 - A package may depend on others with `[version.default.deps.<name>]` (same shape as the project's `[deps]`).
 - `kind = "binary"` means gnb does not build the package, it only fetches it: no backend, no `BUILD.gn`. What it is used for follows from how it is referenced. A **tool** (a compiler, `ninja`, `cmake`) lists `exports.bindirs` (directories relative to the unpacked package, e.g. `["bin"]`), which are put first on `PATH` while `gnb config`, `gnb build` and `gnb clean` run; list the package in a `[deps]` table. A **toolchain** is a package with a `toolchain.toml` file beside its recipe, used by a profile with `toolchain = "@name"`.
-- `kind = "library"` is a prebuilt library: headers and library files that nothing builds, for example a vendor SDK. It is registered with GN like a CMake package (the configs and groups described in "Using a package in BUILD.gn"), without an action. The files and the usage requirements are in `exports`: `libs` (files relative to the unpacked package, or absolute; each becomes a target named like the file without its `lib` prefix and extension, `lib/libvendor.a` is `vendor`), `include_dirs` (directories, also relative), `defines`, `cflags`, `ldflags` and `system_libs`. Whoever names one library gets all of them: they ship together and need each other, and GN links static libraries in a group, so the order does not matter. A package with neither `libs` nor `include_dirs` is refused; with only `include_dirs` it is a headers-only target named like the package. Missing files and directories fail at `gnb config`.
-- Unlike a tool, a library is selected by the **target** of the profile (`[platform]`, the host when it is omitted), because it is linked into what the profile builds. Its `platform` table carries the files of each target, `exports` there adds to (and replaces by key) the version's own:
+- `kind = "library"` is a prebuilt library: headers and library files that nothing builds, for example a vendor SDK. It ships a `BUILD.gn` of its own (beside the recipe, `entry = "${pkgdir}/BUILD.gn"`, or next to the files, `entry = "BUILD.gn"`), which describes what using it needs and what to link — nothing is generated for it and no action is added:
+
+```gn
+# the package's BUILD.gn
+config("vendor_public") {
+  include_dirs = [ "include" ]                     # relative to this BUILD.gn
+  defines = [ "VENDOR_STATIC" ]
+  libs = [ "lib/libvendor.a", "lib/libhelper.a" ]  # files of the SDK, in link order
+}
+
+group("vendor") {
+  public_configs = [ ":vendor_public" ]
+}
+```
+
+  Its `exports.libs` names the targets that `gnb_package("vendor") {}` means (here `vendor`); without it the package name is the target. Whatever GN can say, the file says: per-target configs, `if (target_os == "win")`, `solibs`, `frameworks`. Paths are relative to the `BUILD.gn`; one that ships beside the recipe (`${pkgdir}`) reaches the unpacked files with `exec_script("${gnb_template_dir}/package_info.py", ...)` exactly as a package script does.
+- Unlike a tool, a library is selected by the **target** of the profile (`[platform]`, the host when it is omitted), because it is linked into what the profile builds. Its `platform` table gives the files of each target (`url`/`hash` only — one `BUILD.gn` describes every platform, branching on `target_os`/`target_cpu`):
 
 ```toml
-[version.default.exports]
-include_dirs = ["include"]
-defines = ["VENDOR_STATIC"]
-
 [version."1.0.0".platform.none-arm]
 url = "https://example.org/sdk-arm.tar.xz"
 hash = "..."
-[version."1.0.0".platform.none-arm.exports]
-libs = ["lib/libvendor.a"]
 ```
 
-A target without an entry is an error naming the target and the entries the recipe has.
+  A target without an entry is an error naming the target and the entries the recipe has.
 - A version of a tool may carry one `platform` table per **host** (the machine gnb runs on) whose `url` and `hash` replace the version's own, because tools ship per platform. Keys are `<os>-<cpu>` in the profile `[platform]` vocabulary (`linux-x64`, `mac-arm64`, `win-x64`, ...). A package with a `platform` table needs an entry for the current host, or `gnb config` fails and lists the hosts it has. This is the host, not the profile's `[platform]` target.
 
 ```toml
@@ -223,14 +236,16 @@ hash = "..."
 
 ```toml
 [version.default.exports]
-libs = ["mylib"]                          # meson target names, in link order
+libs = ["mylib"]
 include_dirs = ["include", "${builddir}"] # relative to the source directory; also ${srcdir}
 defines = ["MYLIB_STATIC"]
 cflags = ["-pthread"]
 system_libs = ["m"]
 ```
 
-GN packages (entry `BUILD.gn`) take a plain `exports = ["gnlib"]` list of target names, or `libs` in the `exports` table as above.
+GN packages and prebuilt libraries (entry `BUILD.gn`) take a plain `exports = ["gnlib"]` list of target names, or `libs` in the `exports` table as above; that is all a library's recipe says about it.
+
+An `exports` table holds `libs`, `include_dirs`, `defines`, `cflags`, `ldflags` and `system_libs` (a binary package's `bindirs`); each backend uses the keys it can, and ignores the rest. These are the requirements of someone *using* the package — what its headers need to compile and its library to link — not the flags its own build used: those are already inside the archive. A package whose headers need `-pthread` or `-std=c++17`, or whose static library needs `-Wl,-z,defs`, says so here.
 
 ## Scripts shipped by a package
 
@@ -299,7 +314,7 @@ executable("app") {
 }
 ```
 
-`gnb_package` (from `gnbuild/backends/gn/templates/package.gni`) points at `<out>/packages/<name>/BUILD.gn`, which `gnb config` generates. For a CMake or meson package that file holds one GN action (when the package builds a library), two `config`s and a `group` per exported library, and a `default` group. The action's outputs are the library files, and its depfile lists everything the package's own build read, so editing a package source or header rebuilds it. See [Build backends](#build-backends) for how the package is built.
+`gnb_package` (from `gnbuild/backends/gn/templates/package.gni`) points at `<out>/packages/<name>/BUILD.gn`, which `gnb config` generates. For a CMake or meson package that file holds one GN action (when the package builds a library), three `config`s and a `group` per exported library, and a `default` group of them all; `gnb_package("x") {}` is that group, so a package does not write one of its own. The action's outputs are the library files, and its depfile lists everything the package's own build read, so editing a package source or header rebuilds it. See [Build backends](#build-backends) for how the package is built.
 
 ## Output and cache layout
 

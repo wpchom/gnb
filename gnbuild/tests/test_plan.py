@@ -218,6 +218,47 @@ def test_inputs_are_fingerprinted_and_change_with_content(app, tmp_path):
     assert str(app.resolve() / "packages" / "l" / "lib" / "gnb.toml") in first.inputs
 
 
+def test_the_license_of_the_recipe_is_in_the_plan_and_survives_a_round_trip(app, tmp_path):
+    recipe = app / "packages" / "l" / "lib" / "gnb.toml"
+    recipe.write_text(recipe.read_text().replace("[version", 'license = "MIT"\n[version', 1))
+    plan = Plan.create(app, tmp_path / "out", cache=tmp_path / "c")
+    plan.write()
+    assert Plan.load(tmp_path / "out").packages["lib"].license == "MIT"
+
+
+class TestPreviousVersions:
+    @pytest.fixture
+    def versions(self, app):
+        write_recipe(app / "packages", "lib", {"1.0.0": "", "1.1.0": "", "2.0.0": ""})
+        return app
+
+    def create(self, app, tmp_path, previous=None):
+        return Plan.create(app, tmp_path / "out", cache=tmp_path / "c", previous=previous)
+
+    def test_without_a_previous_plan_the_newest_version_is_selected(self, versions, tmp_path):
+        assert self.create(versions, tmp_path).packages["lib"].version == "2.0.0"
+
+    def test_a_previous_version_beats_a_newer_one(self, versions, tmp_path):
+        plan = self.create(versions, tmp_path, {"lib": "1.1.0"})
+        assert plan.packages["lib"].version == "1.1.0"
+
+    def test_a_previous_version_the_constraint_no_longer_allows_is_replaced(
+        self, versions, tmp_path
+    ):
+        gnb_toml = versions / "gnb.toml"
+        raised = gnb_toml.read_text().replace("[deps.lib]", '[deps.lib]\nversion = "^2"')
+        gnb_toml.write_text(raised)
+        assert self.create(versions, tmp_path, {"lib": "1.1.0"}).packages["lib"].version == "2.0.0"
+
+    def test_a_previous_version_the_recipe_dropped_is_ignored(self, versions, tmp_path):
+        assert self.create(versions, tmp_path, {"lib": "0.5.0"}).packages["lib"].version == "2.0.0"
+
+    def test_replan_keeps_the_versions_of_the_plan_it_comes_from(self, versions, tmp_path):
+        first = self.create(versions, tmp_path, {"lib": "1.0.0"})
+        write_recipe(versions / "packages", "lib", {"1.0.0": "", "2.0.0": "", "3.0.0": ""})
+        assert first.replan().packages["lib"].version == "1.0.0"
+
+
 class TestWriteAndLoad:
     def test_round_trip(self, plan):
         path = plan.write()

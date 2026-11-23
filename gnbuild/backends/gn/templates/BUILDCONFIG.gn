@@ -14,6 +14,9 @@ declare_args() {
   gnb_target_cpu = ""
   gnb_target_triple = ""
 
+  # the toolchain style (templates/styles/<name>.gni), imported below
+  gnb_toolchain_style = ""
+
   # compiler launcher command ("" = none)
   gnb_cc_launcher = ""
 
@@ -35,6 +38,7 @@ if (gnb_target_cpu != "") {
 }
 
 import("${gnb_template_dir}/package.gni")
+import("${gnb_template_dir}/styles/${gnb_toolchain_style}.gni")
 
 set_default_toolchain("${gnb_template_dir}:profile_toolchain")
 

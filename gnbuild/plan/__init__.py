@@ -139,11 +139,14 @@ class Plan:
         cache: Path | None = None,
         directories: list[Path] | None = None,
         settings: DownloadSettings = DownloadSettings(),
+        previous: dict[str, str] | None = None,
     ) -> "Plan":
         """Parse project, profile and recipes into a plan; nothing is written or fetched.
 
         `directories` are the recipe repositories as `Plan.fetch_repos` returns them; without
         them the project's local repositories are used, and a remote one is an error.
+        `previous` maps packages to the versions an earlier plan chose, which are
+        preferred while the constraints still allow them (see `replan`).
         """
         root, out = Path(root).resolve(), Path(out).resolve()
         if not root.is_dir():
@@ -161,7 +164,7 @@ class Plan:
         log.debug(f"project {root}, profile {selected.name}, cache {cache.root}")
         if directories is None:
             directories = repos.existing_dirs(project.repos, root)
-        packages, order = Solver(project, selected, out, cache, directories).solve()
+        packages, order = Solver(project, selected, out, cache, directories, previous).solve()
         toolchain, toolchain_file = _resolve_toolchain(selected, packages, root)
         inputs = {config_file, selected.path.resolve()}
         inputs.update(Path(node.recipe) for node in packages.values())
@@ -200,13 +203,16 @@ class Plan:
     def replan(self) -> "Plan":
         """The plan `gnb config` would make now from the arguments recorded in this one (project
         directory, profile, cache, overrides, download settings): edited inputs are read again.
-        Remote recipe repositories are fetched, as `gnb config` does before `create`."""
+        Remote recipe repositories are fetched, as `gnb config` does before `create`. A package
+        keeps its selected version while the constraints allow it: a newer release of a recipe
+        does not move a build that is only cleaned; raising a constraint does."""
         root, cache = Path(self.project.root), Path(self.cache)
         return Plan.create(
             root, Path(self.project.out), Path(self.profile.path),
             configs=self.project.config_overrides, options=self.project.option_overrides,
             cache=cache, directories=Plan.fetch_repos(root, cache, self.download),
             settings=self.download,
+            previous={name: node.version for name, node in self.packages.items()},
         )
 
     def check_inputs(self) -> None:

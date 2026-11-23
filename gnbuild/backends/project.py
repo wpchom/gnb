@@ -20,10 +20,9 @@ from . import BuildBackend, toolchain
 from .cmake import CMakeBackend
 from .gn import GNBackend
 from .meson import MesonBackend
-from .prebuilt import PrebuiltBackend
 
 BACKENDS = {
-    "gn": GNBackend, "cmake": CMakeBackend, "meson": MesonBackend, "prebuilt": PrebuiltBackend,
+    "gn": GNBackend, "cmake": CMakeBackend, "meson": MesonBackend,
 }
 
 

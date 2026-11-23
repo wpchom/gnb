@@ -18,7 +18,3 @@ source_set("gnlib") {
   sources = [ "gnlib.c" ]
   public_configs = [ ":gnlib_public" ]
 }
-
-group("default") {
-  public_deps = [ ":gnlib" ]
-}

@@ -4,6 +4,7 @@ kind = "source"
 
 [version.default]
 url = "../../../third_party/gnlib"
+entry = "BUILD.gn"
 
 [version.default.exports]
 libs = ["gnlib"]

@@ -144,7 +144,9 @@ class TestToolchainMatch:
         check_target(node(fake_compiler(tmp_path, "mystery"), Target("none", "arm")))
 
     def test_a_style_the_gn_templates_do_not_have_is_refused(self, tmp_path):
-        with pytest.raises(GnbError, match=r"toolchain t: unknown style 'nonesuch' \(gcc\)"):
+        with pytest.raises(
+            GnbError, match=r"toolchain t: unknown style 'nonesuch' \(darwin, gcc\)"
+        ):
             check_target(node(fake_compiler(tmp_path, "x", style="nonesuch")))
 
     def test_a_sysroot_must_exist_by_the_time_the_toolchain_is_used(self, tmp_path):

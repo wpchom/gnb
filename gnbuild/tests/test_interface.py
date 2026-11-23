@@ -46,7 +46,7 @@ def test_the_registration_is_valid_gn():
         {
             "a": target(
                 "a", link_deps=["b"], include_dirs=["/inc"], cflags=["-isystem", "/s"],
-                defines=['LV_CONF="/x y/c.h"', "A=$HOME"], system_libs=["m"],
+                defines=['LV_CONF="/x y/c.h"', "A=$HOME"], libs=["m"],
             ),
             "b": target("b", link_deps=["h"]),
             "h": TargetInterface("h", include_dirs=["/h"]),  # header-only
@@ -99,7 +99,8 @@ def test_libraries_outside_the_build_directory_are_linked_not_built():
     external = target("e", artifact="/usr/lib/libx.a")
     rendered = text(Interface({"a": target("a", link_deps=["e"]), "e": external}, ["a"]))
     assert '"/usr/lib/libx.a"' in rendered
-    assert "usr/lib" not in rendered.split("config(")[0]  # not an action output
+    outputs = rendered.split("outputs =")[1].split("]")[0]
+    assert "usr/lib" not in outputs  # linked, never built here
 
 
 def test_a_header_only_package_has_no_action():
