@@ -20,7 +20,6 @@ from . import gntext
 HELPER_SUFFIXES = ("_link", "_public")
 NAME_RE = re.compile(r"[A-Za-z0-9_.+-]+")
 BUILD_ACTION_SUFFIX = "__build"
-
 # the fields rendered as GN config variables of the same name
 CONFIG_VARIABLES = (
     "include_dirs", "defines", "cflags", "ldflags", "lib_dirs", "frameworks", "weak_frameworks",
@@ -97,6 +96,34 @@ def built_targets(interface: Interface, build_dir: Path) -> list[tuple[TargetInt
     return [
         (target, rel) for target in interface.closure()
         if target.artifact and (rel := _relative(target.artifact, build_dir)) is not None
+    ]
+
+
+def target_table(interface: Interface) -> list[dict]:
+    """Every target of the closure as plain data, for the GN templates (they read them as
+    `gnb_packages_info.packages[*].targets` in `output/packages/info.json`).
+
+    The names are the ones a consumer writes (`gnb_package`), and every field is a GN-readable
+    value: strings, bools, ints and lists of those.
+    """
+    exported = set(interface.exports)
+    return [
+        {
+            "name": target.name,
+            "artifact": target.artifact,
+            "exported": target.name in exported,
+            "include_dirs": target.include_dirs,
+            "defines": target.defines,
+            "cflags": target.cflags,
+            "ldflags": target.ldflags,
+            "lib_dirs": target.lib_dirs,
+            "frameworks": target.frameworks,
+            "weak_frameworks": target.weak_frameworks,
+            "framework_dirs": target.framework_dirs,
+            "libs": target.libs,
+            "link_deps": target.link_deps,
+        }
+        for target in interface.closure()
     ]
 
 

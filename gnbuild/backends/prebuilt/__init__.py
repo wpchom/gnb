@@ -28,7 +28,8 @@ from ... import GnbError, utils
 from ...plan.nodes import PackageNode
 from .. import BuildBackend, interface
 
-LIBRARY_SUFFIXES = (".a", ".lib", ".so", ".dylib", ".dll", ".o")
+# longest first, so `libvendor.dll.a` loses `.dll.a` and not just `.a`
+LIBRARY_SUFFIXES = (".dll.a", ".dylib", ".dll", ".lib", ".so", ".a", ".o")
 
 
 def target_name(file: str) -> str:
@@ -95,3 +96,6 @@ class PrebuiltBackend(BuildBackend):
         return interface.render_prebuilt(
             name, self.interface_of(name, node), self.out_dir, f"package {name!r}"
         )
+
+    def targets(self, name: str, node: PackageNode) -> list[dict]:
+        return interface.target_table(self.interface_of(name, node))

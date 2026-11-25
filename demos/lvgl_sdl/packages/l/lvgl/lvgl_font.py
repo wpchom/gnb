@@ -1,6 +1,6 @@
 """Convert one font with lv_font_conv (run through npx), as a GN action.
 
-    lvgl_font.py --plan build.json --depfile D --output C --size LOGICAL [--dpi N]
+    lvgl_font.py --conf LV_CONF_H --depfile D --output C --size LOGICAL [--dpi N]
                  -- lv_font_conv arguments (without --size)
 
 `--size` is the size at 160 DPI; the font is rasterized for the DPI of the project's lv_conf.h
@@ -26,7 +26,7 @@ def main() -> int:
     arguments = sys.argv[1:]
     split = arguments.index("--")
     parser = argparse.ArgumentParser(prog="lvgl_font.py")
-    for name in ("plan", "depfile", "output"):
+    for name in ("conf", "depfile", "output"):
         parser.add_argument(f"--{name}", required=True)
     parser.add_argument("--size", type=int, required=True)
     parser.add_argument("--dpi", type=int, default=0)
@@ -37,7 +37,7 @@ def main() -> int:
         sys.exit(f"lvgl_font: {name!r} is not a valid C symbol")
     if options.size < 1:
         sys.exit(f"lvgl_font: {name}: size must be a positive integer")
-    conf = lvconf.read(options.plan)
+    conf = lvconf.read(options.conf)
     pixels = max(1, ((options.dpi or conf.dpi) * options.size + 80) // 160)
     npx = shutil.which("npx")
     if npx is None:

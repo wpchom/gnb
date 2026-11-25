@@ -159,7 +159,7 @@ def test_backend_follows_the_entry_file(world):
     world.recipe("b", {"1.0.0": ""}, kind="binary")
     world.project("[deps.g]\n[deps.m]\n[deps.o]\n[deps.b]\n")
     plan = world.plan()
-    assert {n: plan.packages[n].backend for n in plan.order} == {
+    assert {n: plan.packages[n].backend() for n in plan.order} == {
         "g": "gn", "m": "cmake", "o": None, "b": None,
     }
 

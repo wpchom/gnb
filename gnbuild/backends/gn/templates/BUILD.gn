@@ -1,12 +1,8 @@
-# The profile's toolchain, as gnb resolved it (build.json, see package_info.py): its style
-# (styles/<style>.gni) defines `gnb_toolchain`, which gets the rest.
-_toolchain = exec_script("${gnb_template_dir}/package_info.py",
-                         [
-                           rebase_path("${gnb_output_dir}/build.json"),
-                           "--toolchain",
-                         ],
-                         "json",
-                         [ "${gnb_output_dir}/build.json" ])
+# The profile's toolchain, as gnb resolved it (`gnb config` writes it; GN tracks the read):
+# `toolchain.json` names the style (styles/<style>.gni), which defines `gnb_toolchain` and gets
+# the rest. Read here rather than in `BUILDCONFIG.gn`: this file is its only reader, so it is no
+# more global than the toolchain it builds.
+_toolchain = read_file("${gnb_output_dir}/output/toolchain.json", "json")
 _style = _toolchain.style
 import("${gnb_template_dir}/styles/${_style}.gni")
 

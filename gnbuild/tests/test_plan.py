@@ -349,7 +349,6 @@ def mutated(plan, change):
         lambda d: d["profile"].pop("target"),
         lambda d: d["profile"]["toolchain"].update(cc=1),
         lambda d: d["profile"]["toolchain"].update(bogus="x"),
-        lambda d: d["project"].update(backend="cmake"),
         lambda d: d["project"].update(repos="x"),
         lambda d: d["packages"]["lib"].update(kind="weird"),
         lambda d: d["packages"]["lib"].pop("url"),
@@ -375,9 +374,9 @@ def test_from_json_rejects_malformed_plans(plan, change):
         Plan.from_json(mutated(plan, change), plan.path)
 
 
-def test_from_json_tolerates_a_missing_backend_key_and_extra_keys(plan):
-    data = mutated(plan, lambda d: (d["packages"]["lib"].pop("backend"), d.update(status="old")))
-    assert Plan.from_json(data, plan.path).packages["lib"].backend is None
+def test_from_json_tolerates_extra_keys(plan):
+    data = mutated(plan, lambda d: d.update(status="old"))
+    assert Plan.from_json(data, plan.path).packages["lib"].backend() == "gn"
 
 
 def test_from_json_rejects_non_objects(plan):

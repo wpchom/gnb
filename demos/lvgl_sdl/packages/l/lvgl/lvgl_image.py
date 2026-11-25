@@ -1,6 +1,6 @@
 """Convert one image with LVGL's own LVGLImage.py, as a GN action.
 
-    lvgl_image.py --plan build.json --lvgl SRCDIR --depfile D --output C [--compress X]
+    lvgl_image.py --conf LV_CONF_H --lvgl SRCDIR --depfile D --output C [--compress X]
                   -- LVGLImage.py arguments (without --compress)
 
 An image is compressed when lv_conf.h lets LVGL decode it: LZ4, else RLE, with
@@ -29,7 +29,7 @@ def main() -> int:
     arguments = sys.argv[1:]
     split = arguments.index("--")
     parser = argparse.ArgumentParser(prog="lvgl_image.py")
-    for name in ("plan", "lvgl", "depfile", "output"):
+    for name in ("conf", "lvgl", "depfile", "output"):
         parser.add_argument(f"--{name}", required=True)
     parser.add_argument("--compress", choices=("NONE", "RLE", "LZ4"))
     options, rest = parser.parse_args(arguments[:split]), arguments[split + 1:]
@@ -37,7 +37,7 @@ def main() -> int:
     name = option(rest, "--name")
     if not SYMBOL.fullmatch(name):
         sys.exit(f"lvgl_image: {name!r} is not a valid C symbol")
-    conf = lvconf.read(options.plan)
+    conf = lvconf.read(options.conf)
     raw = option(rest, "--cf") in RAW_FORMATS
     compress = options.compress
     if compress is None:

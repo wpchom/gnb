@@ -115,6 +115,9 @@ class ExternalBackend(BuildBackend):
             backends.require_tool("ninja"), RUNNER, f"package {name!r}",
         )
 
+    def targets(self, name: str, node: PackageNode) -> list[dict]:
+        return interface.target_table(self.interface_of(name, node))
+
     def refresh(self, name: str, node: PackageNode) -> None:
         """Let the package's ninja regenerate its own build files (it reruns configure when
         the package's build description changed)."""

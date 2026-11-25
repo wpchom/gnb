@@ -31,7 +31,7 @@ def _describe(plan: Plan) -> None:
         package = plan.packages[name]
         log.result(
             f"package  {name}@{package.version} kind={package.kind} "
-            f"backend={package.backend} deps={package.deps}"
+            f"backend={package.backend()} deps={package.deps}"
         )
         if package.license:
             log.result(f"  license: {package.license}")
@@ -84,7 +84,10 @@ class ConfigCommand(Command):
         )
         path = plan.write()
         log.result(f"[plan] {path} profile={plan.profile.name} packages={len(plan.packages)}")
-        if not args.skip:
+        if args.skip:
+            # both files GN reads follow from the plan alone, so --skip can still write them
+            OutputDir(plan).write_info()
+        else:
             plan.fetch_sources()
             OutputDir(plan).configure()
         if args.verbose:

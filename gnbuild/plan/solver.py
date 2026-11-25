@@ -282,5 +282,4 @@ class Solver:
             options=utils.expand_variables(options, values),
             deps=deps,
             scripts=scripts,
-            backend=nodes.backend_for(recipe.kind, entry),
         )

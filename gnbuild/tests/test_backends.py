@@ -368,6 +368,31 @@ class TestMeson:
         registered = (work / "out" / "packages" / "mesh" / "BUILD.gn").read_text()
         assert "-Wl,-z,defs" in registered
 
+    def test_the_packages_and_their_targets_are_written_with_the_output_info(self, capsys, work):
+        project = self.meson_project(work)
+        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        written = json.loads((work / "out" / "output" / "packages" / "info.json").read_text())
+        # the plan's packages as a list (GN rejects a scope key like `arm-none-eabi-gcc`)
+        package = written["packages"][0]
+        assert package["name"] == "mesh"
+        # every target of the package, not just its archives: what a template needs to answer
+        # anything about it without running gnb
+        target = package["targets"][0]
+        assert target["name"] == "mesh" and target["exported"] is True
+        assert target["artifact"] == str(
+            work / "out" / "packages" / "mesh" / "build" / "libmesh.a"
+        )
+        assert target["include_dirs"] and target["defines"] == ["MESH_PUB=1"]
+        assert target["link_deps"] == [] and target["libs"] == []
+
+    @pytest.mark.parametrize("value", ["0.5", "3000000000"])
+    def test_a_number_gn_cannot_read_is_written_as_text(self, capsys, work, value):
+        # GN's read_file fails the whole file on a float and on an integer beyond its 32 bits
+        project = self.meson_project(work, f"[deps.mesh]\noptions = {{ greeting = {value} }}\n")
+        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        written = json.loads((work / "out" / "output" / "packages" / "info.json").read_text())
+        assert written["packages"][0]["options"] == [["greeting", value]]
+
     def test_meson_must_be_installed(self, capsys, work, monkeypatch):
         project = self.meson_project(work)
         real = utils.find_tool
@@ -608,13 +633,9 @@ class TestCMakeFindsNothingOnTheHostWhenCrossBuilding:
         assert f'"--sysroot={sdk / "tcroot"}"' in (work / "out" / "toolchain.ninja").read_text()
         cache = (work / "out" / "packages" / "calc" / "build" / "CMakeCache.txt").read_text()
         assert f"CMAKE_SYSROOT:UNINITIALIZED={sdk / 'tcroot'}" in cache
-        assert "sysroot" not in (work / "out" / ".gn").read_text()  # GN asks build.json for it
-        script = Path(gnbuild.__file__).parent / "backends" / "gn" / "templates" / "package_info.py"
-        asked = subprocess.run(
-            [sys.executable, "-B", script, work / "out" / "build.json", "--toolchain"],
-            capture_output=True, text=True, check=True,
-        ).stdout
-        assert json.loads(asked) == {
+        assert "sysroot" not in (work / "out" / ".gn").read_text()  # GN reads it from a file
+        written = json.loads((work / "out" / "output" / "toolchain.json").read_text())
+        assert written == {
             "style": "gcc", "prefix": "arm-none-eabi-", "cc": "gcc", "cxx": "g++", "ar": "ar",
             "sysroot": str(sdk / "tcroot"),
         }
@@ -744,6 +765,19 @@ class TestProject:
         gnb(capsys, "config", "out", "-b", project, "--skip")
         assert not (work / "out" / "packages").exists() and not (work / "out" / ".gn").exists()
 
+    def test_config_with_skip_still_writes_what_the_plan_says(self, capsys, work):
+        # nothing is configured, so the packages have no targets yet, but the plan is complete
+        project = write_native_project(
+            work / "app", {"calc": {"files": CMAKE_CALC, "entry": "CMakeLists.txt"}}, CALC_MAIN
+        )
+        assert gnb(capsys, "config", "out", "-b", project, "--skip")[0] == 0
+        toolchain = json.loads((work / "out" / "output" / "toolchain.json").read_text())
+        assert toolchain["cc"] and "name" not in toolchain
+        written = json.loads((work / "out" / "output" / "packages" / "info.json").read_text())
+        assert written["project"]["name"] == "app"
+        assert [package["name"] for package in written["packages"]] == ["calc"]
+        assert written["packages"][0]["targets"] == []
+
     def test_the_dotfile_carries_the_profile_and_project_arguments(self, capsys, work):
         project = write_native_project(work / "app", {}, "int main(void){return 0;}\n")
         profile = work / "p.toml"
@@ -848,7 +882,7 @@ def test_output_dir_orders_packages_dependencies_first(tmp_path):
     )
     plan = Plan.create(project, out, cache=tmp_path / "c")
     assert [name for name, _, _ in OutputDir(plan).packages()] == ["star"]
-    plan.packages["star"].backend = None
+    plan.packages["star"].entry = "Makefile"  # nothing builds it: no backend by entry
     with pytest.raises(GnbError, match="no backend builds it"):
         list(OutputDir(plan).packages())
 
@@ -941,7 +975,6 @@ class TestDarwinStyle:
         assert ".dylib" in toolchain and "-install_name,@rpath/" in toolchain
         assert ".elf" not in toolchain
 
-
 class TestPackageGni:
     """A package ships GN files; their templates run the package's own scripts."""
 
@@ -999,28 +1032,25 @@ class TestPackageGni:
 
     def test_a_template_can_ask_for_what_the_plan_says_about_a_package(self, capsys, work):
         gnb(capsys, "config", "out", "-b", self.project(work))
-        script = Path(gnbuild.__file__).parent / "backends" / "gn" / "templates" / "package_info.py"
-        shown = subprocess.run(
-            [sys.executable, "-B", script, work / "out" / "build.json", "kit"],
-            capture_output=True, text=True, check=True,
-        ).stdout
-        assert json.loads(shown) == {
-            "srcdir": str(work / "kit"), "pkgdir": str(work / "app" / "packages" / "k" / "kit"),
-            "version": "1.0.0", "gen_dir": str(work / "out" / "packages" / "kit" / "gen"),
-        }
+        written = json.loads((work / "out" / "output" / "packages" / "info.json").read_text())
+        # everything the plan knows about the package: a template needs no second source
+        assert written["packages"] == [{
+            "name": "kit", "kind": "binary", "version": "1.0.0", "license": "", "deps": [],
+            "entry": "", "url": str(work / "kit"), "hash": "", "srcdir": str(work / "kit"),
+            "pkgdir": str(work / "app" / "packages" / "k" / "kit"),
+            "out": str(work / "out" / "packages" / "kit" / "build"),
+            "gen_dir": str(work / "out" / "packages" / "kit" / "gen"), "configs": {},
+            "options": [], "targets": [],
+        }]
         assert "kit" not in (work / "out" / ".gn").read_text()
-        gnis = subprocess.run(
-            [sys.executable, "-B", script, work / "out" / "build.json", "--scripts"],
-            capture_output=True, text=True, check=True,
-        ).stdout
-        assert json.loads(gnis) == [str(work / "app" / "packages" / "k" / "kit" / "conv.gni")]
+        assert written["scripts"] == [str(work / "app" / "packages" / "k" / "kit" / "conv.gni")]
 
-    def test_the_build_is_regenerated_when_the_plan_changes(self, capsys, work):
+    def test_the_build_is_regenerated_when_the_output_info_changes(self, capsys, work):
         gnb(capsys, "config", "out", "-b", self.project(work))
-        plan = work / "out" / "build.json"
-        plan.write_text(plan.read_text().replace('"version": "1.0.0"', '"version": "2.0.0"'))
+        info = work / "out" / "output" / "packages" / "info.json"
+        info.write_text(info.read_text().replace('"version": "1.0.0"', '"version": "2.0.0"'))
         stamp = (work / "out" / "build.ninja.stamp").stat().st_mtime
-        os.utime(plan, (stamp + 2, stamp + 2))  # newer than gn gen's stamp, not in its tick
+        os.utime(info, (stamp + 2, stamp + 2))  # newer than gn gen's stamp, not in its tick
         result = subprocess.run(["ninja", "-C", work / "out", "-n"], capture_output=True, text=True)
         assert "Regenerating" in result.stdout
 

@@ -68,6 +68,11 @@ class BuildBackend(ABC):
     def registration(self, name: str, node: PackageNode) -> str:
         raise NotImplementedError
 
+    def targets(self, name: str, node: PackageNode) -> list[dict]:
+        """Every target of the package as plain data (`interface.target_table`), for the GN
+        templates; the default has none."""
+        return []
+
     def refresh(self, name: str, node: PackageNode) -> None:
         """Regenerate whatever `registration` reads; the default has nothing to regenerate."""
 

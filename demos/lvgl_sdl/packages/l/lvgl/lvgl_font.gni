@@ -39,13 +39,21 @@
 # argument changes. Declare it with LV_FONT_DECLARE(<name>_<size>).
 
 template("lvgl_font") {
-  _package = exec_script("${gnb_template_dir}/package_info.py",
-                         [
-                           rebase_path("${gnb_output_dir}/build.json"),
-                           "lvgl",
-                         ],
-                         "json",
-                         [ "${gnb_output_dir}/build.json" ])
+  # the lvgl package of the plan: where its wrappers are, and the project's lv_conf.h
+  _package = {
+  }
+  foreach(_candidate, gnb_packages_info.packages) {
+    if (_candidate.name == "lvgl") {
+      _package = _candidate
+    }
+  }
+  assert(defined(_package.pkgdir), "lvgl_font(\"$target_name\"): the plan has no lvgl package")
+  _conf = ""
+  foreach(_option, _package.options) {
+    if (_option[0] == "LV_BUILD_CONF_PATH") {
+      _conf = _option[1]
+    }
+  }
   _wrapper = _package.pkgdir + "/lvgl_font.py"
   _output = "$target_gen_dir/$target_name"
   _converted = []
@@ -81,8 +89,8 @@ template("lvgl_font") {
       outputs = [ "$_output/${_symbol}.c" ]
       depfile = "${outputs[0]}.d"
       args = [
-        "--plan",
-        rebase_path("${gnb_output_dir}/build.json", root_build_dir),
+        "--conf",
+        _conf,
         "--depfile",
         rebase_path(depfile, root_build_dir),
         "--output",

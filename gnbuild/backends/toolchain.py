@@ -3,9 +3,9 @@
 The toolchain is gnb's own definition (`plan/toolchain.py`): a builtin one
 (`gnbuild/toolchains/*.toml`), a toml of the profile's, or the `toolchain.toml` of a package.
 The plan holds it resolved (`profile.toolchain`) and each build system translates it: CMake and
-meson from the `Toolchain`, GN's `gnb_toolchain` from build.json (`package_info.py`). Only GN
-needs a *style* (`gn/templates/styles/<style>.gni`): it knows the compiler's command lines and
-file names.
+meson from the `Toolchain`, GN's `gnb_toolchain` from `<out>/output/toolchain.json`.
+Only GN needs a *style* (`gn/templates/styles/<style>.gni`): it knows the compiler's command
+lines and file names.
 
 A toolchain says which tools to run, never what they build for: that is the profile's
 target (`plan/target.py`), and `check_target` makes sure the two agree.

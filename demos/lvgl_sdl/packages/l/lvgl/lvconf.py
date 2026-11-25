@@ -1,13 +1,13 @@
 """What the project's lv_conf.h says that asset conversion needs: the DPI and the decoders.
 
-LVGL gets its lv_conf.h through the option LV_BUILD_CONF_PATH of the lvgl package (recorded in
-build.json). Without one LVGL's defaults apply: 160 DPI and no binary image decoder.
+LVGL gets its lv_conf.h through the option LV_BUILD_CONF_PATH of the lvgl package; the GN
+templates pass its path in (`--conf`), so nothing here reads the plan. Without one LVGL's
+defaults apply: 160 DPI and no binary image decoder.
 
 shortcut: literal `#define NAME value` lines only (comments are skipped), no preprocessing; use
 the compiler's preprocessor if macro expressions or conditional overrides are needed.
 """
 
-import json
 import re
 from dataclasses import dataclass
 
@@ -35,11 +35,8 @@ def _flag(text: str, macro: str, path: str) -> bool:
     return value == "1"
 
 
-def read(plan_file: str) -> LvConf:
-    """The configuration of the project described by `plan_file` (its build.json)."""
-    with open(plan_file, encoding="utf-8") as stream:
-        plan = json.load(stream)
-    path = plan["packages"].get("lvgl", {}).get("options", {}).get("LV_BUILD_CONF_PATH", "")
+def read(path: str) -> LvConf:
+    """The configuration of the lv_conf.h at `path` ("" = the project has none)."""
     try:
         with open(path, encoding="utf-8") as stream:
             text = stream.read()

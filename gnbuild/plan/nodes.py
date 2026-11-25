@@ -32,7 +32,6 @@ def backend_for(kind: str, entry: str) -> str | None:
 class _Node:
     _types: ClassVar[dict[str, type | tuple]] = {}
     _string_lists: ClassVar[tuple[str, ...]] = ()
-    _optional: ClassVar[tuple[str, ...]] = ()  # keys that may be absent
     _nested: ClassVar[dict[str, type]] = {}  # keys read back by that type's own `from_json`
 
     @classmethod
@@ -40,8 +39,7 @@ class _Node:
         if not isinstance(data, dict):
             raise GnbError(f"invalid generated {where}")
         for key, kind in cls._types.items():
-            missing = key not in data and key not in cls._optional
-            if missing or not isinstance(data.get(key), kind):
+            if key not in data or not isinstance(data.get(key), kind):
                 raise GnbError(f"invalid generated {where}: bad {key!r}")
         for key in cls._string_lists:
             if not isinstance(data[key], list) or not all(isinstance(v, str) for v in data[key]):
@@ -80,7 +78,6 @@ class ProjectNode(_Node):
     out: str
     name: str
     version: str
-    backend: str
     repos: list[str]
     deps: list[str]
     configs: dict  # merged: profile, gnb.toml and the overrides, variables expanded
@@ -88,15 +85,13 @@ class ProjectNode(_Node):
     config_overrides: dict  # the `--configs`/`--options` of `gnb config`, kept to plan again
     option_overrides: dict
     _types: ClassVar = {
-        "root": str, "out": str, "name": str, "version": str, "backend": str,
+        "root": str, "out": str, "name": str, "version": str,
         "repos": list, "deps": list, "configs": dict, "options": dict,
         "config_overrides": dict, "option_overrides": dict,
     }
     _string_lists: ClassVar = ("repos", "deps")
 
     def check(self, where: str) -> None:
-        if self.backend != "gn":
-            raise GnbError(f"invalid generated {where}: backend must be 'gn'")
         validate.configs(where, "configs", self.configs)
         validate.options(where, "options", self.options)
         validate.configs(where, "config_overrides", self.config_overrides)
@@ -112,7 +107,7 @@ class ProjectNode(_Node):
         values = {"project_dir": str(root), "srcdir": str(root), "version": project.version}
         return cls(
             root=str(root), out=str(out), name=project.name, version=project.version,
-            backend="gn", repos=project.repos, deps=list(project.deps),
+            repos=project.repos, deps=list(project.deps),
             configs=utils.expand_variables(
                 {**profile.configs, **project.configs, **config_overrides}, values
             ),
@@ -139,16 +134,16 @@ class PackageNode(_Node):
     deps: list[str]
     scripts: list[str]  # absolute paths of the GN files the package ships
     license: str  # the recipe's `[package] license`, "" when it names none
-    # "gn" | "cmake" | "meson" | None (binary or unknown entry)
-    backend: str | None = None
     _types: ClassVar = {
         "recipe": str, "kind": str, "version": str, "url": str, "hash": str,
         "root": str, "out": str, "entry": str, "exports": (dict, list),
-        "configs": dict, "options": dict, "deps": list, "scripts": list,
-        "license": str, "backend": (str, _NONE),
+        "configs": dict, "options": dict, "deps": list, "scripts": list, "license": str,
     }
     _string_lists: ClassVar = ("deps", "scripts")
-    _optional: ClassVar = ("backend",)
+
+    def backend(self) -> str | None:
+        """Which backend handles the package: from its kind and entry, never stored."""
+        return backend_for(self.kind, self.entry)
 
     def check(self, where: str) -> None:
         if self.kind not in ("source", "binary", "library"):

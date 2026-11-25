@@ -54,16 +54,18 @@ template("gnb_package") {
 #     args = [ ... ]
 #   }
 #
-# The package is looked up in build.json, which GN is told to watch.
+# The package is looked up in `gnb_packages_info`.
 
 template("gnb_action") {
-  _package = exec_script("${gnb_template_dir}/package_info.py",
-                         [
-                           rebase_path("${gnb_output_dir}/build.json"),
-                           invoker.package,
-                         ],
-                         "json",
-                         [ "${gnb_output_dir}/build.json" ])
+  _srcdir = ""
+  foreach(_package, gnb_packages_info.packages) {
+    if (_package.name == invoker.package) {
+      _srcdir = _package.srcdir
+    }
+  }
+  assert(_srcdir != "",
+         "gnb_action(\"$target_name\"): package ${invoker.package} is not a package of this " +
+             "plan; run `gnb config` again if it was just added")
   action(target_name) {
     forward_variables_from(invoker,
                            "*",
@@ -71,23 +73,14 @@ template("gnb_action") {
                              "package",
                              "script",
                            ])
-    script = _package.srcdir + "/" + invoker.script
+    script = _srcdir + "/" + invoker.script
   }
 }
 
-# The scripts that packages ship (the recipe's `scripts`, GN files),
-# dependencies first, are
+# The scripts that packages ship (the recipe's `scripts`, GN files), dependencies first, are
 # imported here so every BUILD.gn can call their templates. The list comes from
-# build.json.
+# `gnb_packages_info`.
 
-_gnb_pkg_scripts = exec_script("${gnb_template_dir}/package_info.py",
-                               [
-                                 rebase_path("${gnb_output_dir}/build.json"),
-                                 "--scripts",
-                               ],
-                               "json",
-                               [ "${gnb_output_dir}/build.json" ])
-
-foreach(_script, _gnb_pkg_scripts) {
-  import(_script)
+foreach(_gnb_pkg_script, gnb_packages_info.scripts) {
+  import(_gnb_pkg_script)
 }
