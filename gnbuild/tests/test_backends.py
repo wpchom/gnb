@@ -651,16 +651,54 @@ class TestGNPackage:
             STAR_MAIN, deps,
         )
 
-    def test_it_joins_the_projects_own_graph(self, capsys, work):
-        gnb(capsys, "config", "out", "-b", self.star_project(work))
+    def test_a_private_config_does_not_reach_the_consumer(self, capsys, work):
+        """Only `public_configs` of a GN target are a consumer's: what the package compiles
+        itself with (`configs`) stays inside it."""
+        root = write_project(work / "app", "[deps.star]\n")
+        write_files(root / "third_party" / "star", {
+            "BUILD.gn": (
+                'config("star_private") { defines = [ "STAR_PRIVATE=1" ] }\n'
+                'config("star_public") { include_dirs = [ "include" ] }\n'
+                'static_library("star") {\n  sources = [ "star.c" ]\n'
+                '  configs += [ ":star_private" ]\n  public_configs = [ ":star_public" ]\n}\n'
+            ),
+            "include/star.h": "int star_level(void);\n",
+            "star.c": (
+                "int star_level(void) {\n"
+                "#ifdef STAR_PRIVATE\n  return 7;\n#else\n  return 1;\n#endif\n}\n"
+            ),
+        })
+        write_recipe(root / "packages", "star", {"1.0.0": ""},
+                     url=str(root / "third_party" / "star"),
+                     extra='[version.default.exports]\nlibs = ["star"]\n')
+        write_files(root, {
+            "main.c": STAR_MAIN,
+            "BUILD.gn": 'gnb_package("star") {}\n\nexecutable("app") {\n'
+                        '  sources = [ "main.c" ]\n  deps = [ ":star" ]\n}\n',
+        })
+        assert gnb(capsys, "config", "out", "-b", root)[0] == 0
+        registered = (work / "out" / "packages" / "star" / "BUILD.gn").read_text()
+        assert "STAR_PRIVATE" not in registered  # the consumer never sees it
+        build(capsys, work / "out")
+        assert program(work / "out") == "7"  # but the package itself was built with it
+
+    def test_it_is_configured_and_built_on_its_own(self, capsys, work):
+        """A GN package has its own build directory now, like a CMake or meson one: its
+        `BUILD.gn` is not part of the project's graph, and `gn desc` reports what it needs."""
+        root = self.star_project(work)
+        gnb(capsys, "config", "out", "-b", root)
         build(capsys, work / "out")
         assert program(work / "out") == "1"
-        assert "action(" not in (work / "out" / "packages" / "star" / "BUILD.gn").read_text()
+        registered = (work / "out" / "packages" / "star" / "BUILD.gn").read_text()
+        assert 'action("star__build")' in registered  # one action runs the package's ninja
+        assert (work / "out" / "packages" / "star" / "package.gn").is_file()
+        assert (work / "out" / "packages" / "star" / "build" / "build.ninja").is_file()
 
-    def test_package_options_become_gn_arguments(self, capsys, work):
+    def test_package_options_become_gn_arguments_of_its_own_gen(self, capsys, work):
         project = self.star_project(work, "[deps.star]\noptions = { star_level = 5 }\n")
         gnb(capsys, "config", "out", "-b", project)
-        assert "star_level = 5" in (work / "out" / ".gn").read_text()
+        dotfile = (work / "out" / "packages" / "star" / "package.gn").read_text()
+        assert "star_level = 5" in dotfile
         build(capsys, work / "out")
         assert program(work / "out") == "5"
 
@@ -720,14 +758,19 @@ class TestProject:
         assert 'cflags = ["-Os", "-DQ=\\"x\\""]' in dotfile and "PROJ = true" in dotfile
         assert gnb(capsys, "build", work / "out")[0] == 0
 
-    def test_project_options_win_over_package_options(self, capsys, work):
+    def test_project_options_do_not_reach_a_package(self, capsys, work):
+        """`[options]` is the project's own (`out/.gn`); a package sees only what it is given
+        in `[deps.<name>.options]`, like a CMake or meson package."""
         project = write_native_project(
             work / "app", {"star": {"files": GN_STAR, "exports": 'libs = ["star"]'}}, STAR_MAIN,
             '[deps.star]\noptions = { star_level = 5 }\n[options]\nstar_level = 8\n',
         )
         gnb(capsys, "config", "out", "-b", project)
+        dotfile = (work / "out" / "packages" / "star" / "package.gn").read_text()
+        assert "star_level = 5" in dotfile and "star_level = 8" not in dotfile
+        assert "star_level = 8" in (work / "out" / ".gn").read_text()
         build(capsys, work / "out")
-        assert program(work / "out") == "8"
+        assert program(work / "out") == "5"
 
     def test_build_reports_the_elapsed_time_on_stderr_and_nothing_on_stdout(self, capsys, work):
         project = write_native_project(work / "app", {}, "int main(void){return 0;}\n")
@@ -873,14 +916,8 @@ class TestDarwinStyle:
             "BUILD.gn": 'group("x") {\n}\n',
             "main.c": "int main(void) { return 0; }\n",
         })
-        recipe = write_recipe(
-            root / "packages", "x", {"1.0.0": ""}, url=str(sdk), entry="BUILD.gn"
-        )
-        (recipe / "gnb.toml").write_text(
-            '[package]\nname = "x"\nkind = "library"\n'
-            f'[version.default]\nurl = "{sdk}"\nentry = "BUILD.gn"\n'
-            '[version."1.0.0"]\n'
-        )
+        # a GN package whose target has nothing to build: `gn gen` is all that runs
+        write_recipe(root / "packages", "x", {"1.0.0": ""}, url=str(sdk), entry="BUILD.gn")
         write_files(root, {
             "BUILD.gn": 'gnb_package("x") {}\n\n'
                         'executable("app") {\n  sources = [ "main.c" ]\n'
@@ -1091,13 +1128,13 @@ executable("app") {
                 root_toml.read_text() + "[deps.lvgl.options]\n"
                 'LV_BUILD_CONF_PATH = "${project_dir}/lv_conf.h"\n'
             )
-        # a headers-only library stands in for LVGL: its BUILD.gn registers the `lvgl` target
+        # a headers-only GN package stands in for LVGL: its BUILD.gn registers `lvgl`
         write_files(work / "lvgl", {
             "BUILD.gn": 'config("lvgl_public") {\n  include_dirs = [ "include" ]\n}\n'
                         'group("lvgl") {\n  public_configs = [ ":lvgl_public" ]\n}\n',
         })
         recipe = write_recipe(
-            root / "packages", "lvgl", {"1.0.0": ""}, url=str(work / "lvgl"), kind="library",
+            root / "packages", "lvgl", {"1.0.0": ""}, url=str(work / "lvgl"),
             extra=(
                 'scripts = ["${pkgdir}/lvgl_image.gni", "${pkgdir}/lvgl_font.gni"]\n'
             ),
@@ -1227,40 +1264,26 @@ executable("app") {
 
 
 class TestPrebuiltLibrary:
-    """`kind = "library"`: files that are already built, described by the package's BUILD.gn."""
+    """`kind = "library"`: files that are already built, described by the recipe.
 
-    HEADER = "#ifndef VENDOR_H\n#define VENDOR_H\nint vendor_value(void);\n#endif\n"
+    Nothing runs for it: no entry, no configure, no `gn gen`. Its `exports` say what the
+    files are, and `gnb config` renders the same configs and groups as any other package.
+    """
+
+    HEADER = (
+        "#ifndef VENDOR_H\n#define VENDOR_H\nint vendor_value(void);\n"
+        "#ifndef VENDOR_STATIC\n#error \"an exports define did not reach the consumer\"\n"
+        "#endif\n#endif\n"
+    )
     MAIN = (
         '#include <stdio.h>\n#include "vendor.h"\n'
-        '#ifndef VENDOR_STATIC\n#error "a define of the package did not reach the consumer"\n'
-        '#endif\n'
         'int main(void) { printf("%d\\n", vendor_value()); return 0; }\n'
     )
-    # the package's own file: what a consumer of the SDK needs, and what to link
-    SDK_GN = """config("vendor_public") {
-  include_dirs = [ "include" ]
-  defines = [ "VENDOR_STATIC" ]
-  libs = [ "lib/libvendor.a", "lib/libhelper.a" ]
-}
 
-group("vendor") {
-  public_configs = [ ":vendor_public" ]
-}
-"""
-    HEADERS_ONLY_GN = """config("vendor_public") {
-  include_dirs = [ "include" ]
-}
-
-group("vendor") {
-  public_configs = [ ":vendor_public" ]
-}
-"""
-
-    def sdk(self, work, build_gn=None):
+    def sdk(self, work):
         """A vendor SDK on disk: libvendor.a needs libhelper.a, so the order matters."""
         sdk = work / "sdk"
         write_files(sdk, {
-            "BUILD.gn": build_gn or self.SDK_GN,
             "include/vendor.h": self.HEADER,
             "h.c": "int helper_value(void) { return 40; }\n",
             "v.c": (
@@ -1274,53 +1297,85 @@ group("vendor") {
             subprocess.run(["ar", "rcs", archive, sdk / f"{library}.o"], check=True)
         return sdk
 
-    def project(self, work, build_gn=None, body=""):
-        sdk = self.sdk(work, build_gn)
+    def project(self, work, libs='["lib/libvendor.a", "lib/libhelper.a"]', deps=""):
+        sdk = self.sdk(work)
         root = write_project(work / "app", "[deps.vendor]\n")
         write_files(root / "packages" / "v" / "vendor", {"gnb.toml": (
             '[package]\nname = "vendor"\nkind = "library"\n'
-            f'[version.default]\nurl = "{sdk}"\nentry = "BUILD.gn"\n'
-            '[version."1.0.0"]\n'
+            f'[version.default]\nurl = "{sdk}"\n'
+            '[version.default.exports]\ninclude_dirs = ["include"]\ndefines = ["VENDOR_STATIC"]\n'
+            f'[version."1.0.0"]\n{deps}'
+            f'[version."1.0.0".platform.{self.platform_key()}.exports]\nlibs = {libs}\n'
         )})
         write_files(root, {
             "main.c": self.MAIN,
-            "BUILD.gn": f'gnb_package("vendor") {{\n{body}}}\n\n'
-                        'executable("app") {\n  sources = [ "main.c" ]\n'
-                        '  deps = [ ":vendor" ]\n}\n',
+            "BUILD.gn": 'gnb_package("vendor") {}\n\nexecutable("app") {\n'
+                        '  sources = [ "main.c" ]\n  deps = [ ":vendor" ]\n}\n',
         })
         return root
 
-    def test_the_consumer_links_the_sdk_libraries_and_gets_its_usage_requirements(
-        self, capsys, work
-    ):
+    @staticmethod
+    def platform_key():
+        from gnbuild.plan import target
+        return target.host_key()
+
+    def test_the_recipe_alone_registers_the_sdk(self, capsys, work):
+        """No entry, no `gn gen`: the registration is rendered from `exports`."""
         project = self.project(work)
         assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        registered = (work / "out" / "packages" / "vendor" / "BUILD.gn").read_text()
+        assert "action(" not in registered and "VENDOR_STATIC" in registered
+        assert not (work / "out" / "packages" / "vendor" / "build").exists()
         build(capsys, work / "out")
         assert program(work / "out") == "42"  # vendor_value() needs helper_value()
-        registered = (work / "out" / "packages" / "vendor" / "BUILD.gn").read_text()
-        # nothing is built for the package; the files come from its own BUILD.gn
-        assert "action(" not in registered
-        assert "/sdk:vendor" in registered  # the package's own BUILD.gn
-        assert "VENDOR_STATIC" not in registered
 
-    def test_naming_the_exported_target_links_the_package(self, capsys, work):
+    def test_naming_one_library_still_links_the_ones_it_needs(self, capsys, work):
         project = self.project(work)
         build_gn = project / "BUILD.gn"
         build_gn.write_text(
             build_gn.read_text().replace(
-                'gnb_package("vendor") {\n}', 'gnb_package("vendor") {\n  deps = [ "vendor" ]\n}'
+                'gnb_package("vendor") {}', 'gnb_package("vendor") {\n  deps = [ "vendor" ]\n}'
             )
         )
         assert gnb(capsys, "config", "out", "-b", project)[0] == 0
         build(capsys, work / "out")
+        assert program(work / "out") == "42"  # libvendor.a alone leaves helper_value undefined
+
+    def test_the_order_of_the_libraries_does_not_matter_to_the_link(self, capsys, work):
+        # GN links static libraries inside a --start-group, so mutual references resolve
+        project = self.project(work, libs='["lib/libhelper.a", "lib/libvendor.a"]')
+        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        build(capsys, work / "out")
         assert program(work / "out") == "42"
 
-    def test_a_headers_only_library_is_a_target_named_like_the_package(self, capsys, work):
-        project = self.project(work, build_gn=self.HEADERS_ONLY_GN)
-        (project / "main.c").write_text(
-            '#include <stdio.h>\n#include "vendor.h"\nint main(void) { puts("hdr"); return 0; }\n'
-        )
-        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+    @pytest.mark.parametrize(
+        "libs, message",
+        [
+            ('["lib/libnope.a"]', "library 'lib/libnope.a' is not a file"),
+            ('["lib/libvendor.a", "lib/libvendor.a"]', "two libraries are named 'vendor'"),
+        ],
+    )
+    def test_a_bad_library_list_fails_at_config(self, capsys, work, libs, message):
+        project = self.project(work, libs=libs)
+        code, _, err = gnb(capsys, "config", "out", "-b", project)
+        assert code == 2 and message in err
+
+    def test_headers_only_needs_no_libraries(self, capsys, work):
+        sdk = self.sdk(work)
+        root = write_project(work / "app", "[deps.vendor]\n")
+        write_files(root / "packages" / "v" / "vendor", {"gnb.toml": (
+            '[package]\nname = "vendor"\nkind = "library"\n'
+            f'[version.default]\nurl = "{sdk}"\n'
+            '[version.default.exports]\ninclude_dirs = ["include"]\ndefines = ["VENDOR_STATIC"]\n'
+            '[version."1.0.0"]\n'
+        )})
+        write_files(root, {
+            "main.c": '#include <stdio.h>\n#include "vendor.h"\n'
+                      'int main(void) { puts("hdr"); return 0; }\n',
+            "BUILD.gn": 'gnb_package("vendor") {}\n\nexecutable("app") {\n'
+                        '  sources = [ "main.c" ]\n  deps = [ ":vendor" ]\n}\n',
+        })
+        assert gnb(capsys, "config", "out", "-b", root)[0] == 0
         build(capsys, work / "out")
         assert program(work / "out") == "hdr"
 

@@ -16,11 +16,13 @@ _NONE = type(None)
 def backend_for(kind: str, entry: str) -> str | None:
     """The backend that handles a package: by entry file name; None for binary or unknown.
 
-    `kind = "library"` is a package whose files are already built, described by a `BUILD.gn`
-    (like a GN package, without building anything), so the entry decides it too.
+    A `kind = "library"` package ships files nothing builds and has no entry: its recipe's
+    `exports` describe it, and `prebuilt` renders that.
     """
     if kind == "binary":
         return None
+    if kind == "library":
+        return "prebuilt"
     return {"BUILD.gn": "gn", "CMakeLists.txt": "cmake", "meson.build": "meson"}.get(
         Path(entry).name
     )

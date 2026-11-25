@@ -2,7 +2,8 @@
 
 Such a package is a black box to GN: one GN action runs the package's ninja (`runner.py`)
 and a few `config`s carry its usage requirements (`interface.py`). A subclass only says how
-to configure the build system and how to read the interface back.
+to configure the build system and how to read the interface back (CMake: an injected module
+reports it; meson: introspection plus the recipe's `exports`; GN: `gn desc`).
 """
 
 import json
@@ -23,9 +24,6 @@ STATE_FILE = "gnb-state.json"
 
 class ExternalBackend(BuildBackend):
     """A package built by a ninja-generating build system in `<out>/packages/<name>/build`."""
-
-    entry_file = ""  # the file that selects this backend, e.g. CMakeLists.txt
-    own_build = True
 
     def __init__(self, plan: Plan):
         super().__init__(plan)

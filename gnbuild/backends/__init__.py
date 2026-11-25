@@ -1,12 +1,14 @@
 """Build backends: how each kind of package gets built and exposed to the GN project build.
 
 The project itself is always built by GN. A package is built by the backend named by its
-entry file (`BUILD.gn`: gn, `CMakeLists.txt`: cmake, `meson.build`: meson). Every backend
+entry file (`BUILD.gn`: gn, `CMakeLists.txt`: cmake, `meson.build`: meson); a prebuilt
+`kind = "library"` package names no entry and is rendered from its recipe. Every backend
 answers the same questions, whatever it builds with:
 
-    configure     prepare the package (run the build system's configure step)
+    configure     prepare the package and read its interface (run its build system)
     registration  the `BUILD.gn` that makes the package a dependency of GN targets
     refresh       bring that registration up to date after the package's inputs changed
+    build         build the package ahead of the project's own ninja
     clean         remove what building the package produced
 
 Backends are created per plan by `OutputDir` (see `project.py`), never directly.
@@ -43,7 +45,6 @@ def run_ninja(command: list[str], where: str) -> None:
 
 class BuildBackend(ABC):
     name = ""
-    own_build = False  # the package is built apart from the project's GN graph
 
     def __init__(self, plan: Plan):
         self.plan = plan
@@ -78,7 +79,3 @@ class BuildBackend(ABC):
 
     def clean(self, name: str, node: PackageNode) -> None:
         """Remove build products; the default has none of its own."""
-
-    def gn_args(self, name: str, node: PackageNode) -> dict:
-        """GN build arguments the package contributes (only GN packages have any)."""
-        return {}

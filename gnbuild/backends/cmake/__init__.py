@@ -11,16 +11,11 @@ from pathlib import Path
 from ... import GnbError, backends, utils
 from ...plan.nodes import PackageNode
 from ..external import ExternalBackend
-from ..interface import Interface, TargetInterface
+from ..interface import Interface, TargetInterface, safe_name
 
 EXPORT_MODULE = Path(__file__).resolve().parent / "gnb_export.cmake"
 NO_SYSROOT_DIR = "gnb-no-sysroot"  # an empty directory standing in for a missing sysroot
 DATA_DIR = "gnb"  # below the build directory: where the module writes the interface data
-
-
-def safe_name(name: str) -> str:
-    """A CMake target name as a GN target name (`SDL2::SDL2` -> `SDL2__SDL2`)."""
-    return "".join(c if c.isalnum() or c in "_.+-" else "_" for c in name)
 
 
 def cmake_value(value: object) -> str:
@@ -35,7 +30,6 @@ def cmake_value(value: object) -> str:
 
 class CMakeBackend(ExternalBackend):
     name = "cmake"
-    entry_file = "CMakeLists.txt"
 
     def extra_state(self, node: PackageNode) -> dict:
         return {"options": sorted(node.options)}

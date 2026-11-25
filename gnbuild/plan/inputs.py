@@ -109,20 +109,23 @@ def pin_version(
     if platforms:
         chosen = _platform_entry(recipe, key, platforms, profile_target)
         url, digest = chosen.get("url") or url, chosen.get("hash") or digest
+        if "exports" in chosen:  # a per-target SDK: the files of this one
+            per_target = chosen["exports"]
+            exports = {**exports, **per_target} if isinstance(exports, dict) else per_target
     if not url:
         raise GnbError(f"{recipe.name}: version {key!r} has no url")
     entry = selected.entry or base.entry
-    if recipe.kind in ("source", "library") and not entry:
-        # the entry names what builds or describes the package; the backend is not guessed
+    if recipe.kind == "library" and entry:
+        # a library is described by its recipe; nothing is built, so nothing names an entry
         raise GnbError(
-            f"{recipe.name}: version {key!r} has no entry; a {recipe.kind} package names its "
-            "build file (BUILD.gn, CMakeLists.txt or meson.build)"
+            f"{recipe.name}: version {key!r}: a library package names no entry "
+            f"(got {Path(entry).name!r}); its exports say what the files are"
         )
-    if recipe.kind == "library" and Path(entry).name != "BUILD.gn":
-        # a library ships no build system of its own; its BUILD.gn describes the files
+    if recipe.kind == "source" and not entry:
+        # the entry names what builds the package; the backend is not guessed
         raise GnbError(
-            f"{recipe.name}: version {key!r}: a library package is described by a BUILD.gn, "
-            f"not {Path(entry).name!r}"
+            f"{recipe.name}: version {key!r} has no entry; a source package names its "
+            "build file (BUILD.gn, CMakeLists.txt or meson.build)"
         )
     return RecipeVersion(
         version=key,

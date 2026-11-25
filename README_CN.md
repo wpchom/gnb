@@ -24,7 +24,7 @@ gnb package list|fetch|clean|remove ...   # 别名：p
 
 ## 构建后端
 
-工程本身始终由 GN 构建。每个包由其配方 `entry` 选定的后端处理（预编译库的 `entry` 也是 `BUILD.gn`，用来描述那些没人构建的文件）：`BUILD.gn` 并入工程的 GN 图（options 变为 GN args）；`CMakeLists.txt` 和 `meson.build` 是黑盒：一个 GN action 运行包自己的 ninja，并把其公开的编译选项、头文件目录和库暴露给 GN 使用方（CMake 通过注入的导出模块回读；meson 由配方的 `exports` 表声明，因为 `meson introspect` 分不出公开与私有选项）。`gnb config` 先执行各包的配置步骤（cmake 或 meson），再执行 `gn gen`，在 OUT 中写入 `.gn` 和 `packages/<name>/BUILD.gn`；`--skip` 只写计划。`gnb build` 先刷新这些注册文件，再依次用各 CMake/meson 包自己的 ninja 构建它们（输出实时显示），最后运行工程的 ninja；`-j N` 传给它启动的每个 ninja（缺省用 ninja 自己的默认值）。`-c` 先清理，再按 `gnb config` 记录在 `build.json` 里的参数（工程目录、profile、缓存、`--configs`/`--options`，以及下载用的 `-x`/`-j`）重新规划并重新配置，所以对 `gnb.toml`、profile、配方的修改会生效；输入有误时在清理之前就报错。不带 `-c` 时，`gnb build` 发现 `gnb.toml`、profile、配方或 toolchain 文件自 `gnb config` 以来变过，就报错，需要重新运行 `gnb config`。`gnb clean` 清除产物但保留配置。gn、ninja、cmake、meson 都从 `PATH` 查找，缺失时报错并指明工具名。
+工程本身始终由 GN 构建。每个包由其配方 `entry` 选定的后端处理（预编译库的 `entry` 也是 `BUILD.gn`，用来描述那些没人构建的文件）：每个包都是黑盒，在 `packages/<包名>/build/` 下有自己独立的构建目录：`BUILD.gn` 由它自己的 `gn gen` 配置、再用 `gn desc` 回读（消费者拿到的是它的 `public_configs`，链接的是它的 `outputs`，所以 `output_name` 是如实报告而不是靠猜）；`CMakeLists.txt` 通过注入的导出模块回读；`meson.build` 通过 introspection 加配方的 `exports` 表（meson 分不出公开与私有选项）。一个 GN action 运行包自己的 ninja，其公开编译选项、头文件目录与库最终注册成 GN configs。`gnb config` 先配置各包，再执行 `gn gen`，在 OUT 中写入 `.gn` 和 `packages/<name>/BUILD.gn`；`--skip` 只写计划。`gnb build` 先刷新这些注册文件，再依次用每个包自己的 ninja 构建（输出实时显示；GN、CMake、meson 一致），最后运行工程的 ninja；`-j N` 传给它启动的每个 ninja（缺省用 ninja 自己的默认值）。`-c` 先清理，再按 `gnb config` 记录在 `build.json` 里的参数（工程目录、profile、缓存、`--configs`/`--options`，以及下载用的 `-x`/`-j`）重新规划并重新配置，所以对 `gnb.toml`、profile、配方的修改会生效；输入有误时在清理之前就报错。不带 `-c` 时，`gnb build` 发现 `gnb.toml`、profile、配方或 toolchain 文件自 `gnb config` 以来变过，就报错，需要重新运行 `gnb config`。`gnb clean` 清除产物但保留配置。gn、ninja、cmake、meson 都从 `PATH` 查找，缺失时报错并指明工具名。
 
 ### 交叉编译
 
@@ -65,6 +65,8 @@ Python API 为 `gnbuild.plan.Plan`：`Plan.create(root, out, profile=None, *, co
 | `packages.<name>.options` | 依赖声明 options（离 project 越近越优先）→ profile 同名依赖 options |
 
 profile 顶层 `configs` 是共享编译默认值，展开到每个节点；顶层 `options` 不传给 package。工程 TOML 支持顶层 `configs/options`；配方可带 `version.default.configs`（具体版本按 key 覆盖），但没有 `options`：options 是输入给包的，写在依赖它的一侧，即工程、profile 或其他配方的 `[deps.<name>.options]`。依赖表支持 `configs/options`，profile 的 `deps.<name>` 只覆盖依赖图中同名的包，也适用于传递依赖，不新增未使用的包。依赖声明离 project 越近，优先级越高；同深度且无法被更高优先级覆盖的标量 option 冲突会报错。configs 列表按 key 替换；options 列表按高优先级在前的顺序拼接并去重。
+
+options 只到它被设置的那个包（工程自身的 `[options]` 只进工程的 `.gn`，不传给任何包），各后端按各自构建系统的规则原样传递，未声明的也一样：meson 对未知 option 报错，CMake 对工程从未读取的变量给出告警，GN 丢弃没有任何 `declare_args()` 声明的键。列表类型的 option 在每种构建系统里仍是列表（`-DA=a;b`、meson 的 `['a', 'b']`、GN 的 `[ "a", "b" ]`）。
 
 ```toml
 [profile]
@@ -199,23 +201,21 @@ libs = ["mylib"]               # `default` 暴露的库目标（CMake 可省略�
 - Git 只接受 tag 或完整 commit ID，不认分支名，因此分支永远无法劫持 tag 检出。
 - 包可用 `[version.default.deps.<name>]` 依赖其他包（形状与工程的 `[deps]` 相同）。
 - `kind = "binary"` 表示 gnb 不构建这个包，只获取：没有后端，也不注册 `BUILD.gn`。它的用途取决于被如何引用。**工具**（编译器、`ninja`、`cmake`）写 `exports.bindirs`（相对解压后包目录的目录，如 `["bin"]`），这些目录在 `gnb config`、`gnb build`、`gnb clean` 运行期间放到 `PATH` 最前，把包写进某个 `[deps]` 即可。**工具链**是在配方旁带 `toolchain.toml` 文件的包，由 profile 用 `toolchain = "@name"` 引用。
-- `kind = "library"` 是预编译库：头文件加库文件，没有人构建它，例如供应商 SDK。它自带 `BUILD.gn`（放在配方旁，`entry = "${pkgdir}/BUILD.gn"`；或跟文件一起，`entry = "BUILD.gn"`），用它说明"用这个包需要什么、要链接什么"——不生成任何文件，也不加 action：
+- `kind = "library"` 是预编译库：头文件加库文件，没有人构建它，例如供应商 SDK。它不写 `entry`、不跑任何东西——配方本身就是完整描述，`gnb config` 直接渲染成 config 与 group：
 
-```gn
-# 包自己的 BUILD.gn
-config("vendor_public") {
-  include_dirs = [ "include" ]                     # 相对这个 BUILD.gn
-  defines = [ "VENDOR_STATIC" ]
-  libs = [ "lib/libvendor.a", "lib/libhelper.a" ]  # SDK 里的文件，按链接顺序
-}
+```toml
+[version.default.exports]
+include_dirs = ["include"]                # 相对源码目录
+defines = ["VENDOR_STATIC"]
+system_libs = ["m"]                       # 链接为 `-lm`
 
-group("vendor") {
-  public_configs = [ ":vendor_public" ]
-}
+[version."1.0.0".platform."linux-x64".exports]
+libs = ["lib/libvendor.a", "lib/libhelper.a"]  # 该 target 的文件，按链接顺序
 ```
 
-  它的 `exports.libs` 指定 `gnb_package("vendor") {}` 指的是哪些目标（这里是 `vendor`）；不写就用包名。GN 能表达的它都能表达：按目标的 config、`if (target_os == "win")`、`solibs`、`frameworks`。路径相对这个 `BUILD.gn`；放在配方旁（`${pkgdir}`）的文件用 `exec_script("${gnb_template_dir}/package_info.py", ...)` 取解压目录，与包脚本同一机制。
-- 与工具不同，库按 profile 的**目标平台**选择（`[platform]`，省略时为宿主），因为它要链接进 profile 所构建的东西。它的 `platform` 表只给每个目标的 `url`/`hash`（一份 `BUILD.gn` 描述所有平台，分支写在 `target_os`/`target_cpu` 上）：
+  `libs` 是文件（相对源码目录或绝对路径），每个都成为一个目标，名字去掉 `lib` 前缀与扩展名（`vendor`、`helper`）。同一个 SDK 视为一体：使用其中任何一个都会链接全部文件，而 GN 在 group 内链接静态库，所以顺序无关。
+
+- 与工具不同，库按 profile 的**目标平台**选择（`[platform]`，省略时为宿主），因为它要链接进 profile 所构建的东西。它的 `platform` 表给出每个目标的文件，以及各自的 `url`/`hash`：
 
 ```toml
 [version."1.0.0".platform.none-arm]
@@ -322,7 +322,8 @@ executable("app") {
   .gn  args.gn  build.json          # GN dotfile（gnb 写入）、GN 自己的 args.gn、计划
   build.ninja  toolchain.ninja  obj/ ...
   packages/<name>/BUILD.gn          # 一个包在 GN 构建中的注册文件
-  packages/<name>/build/            # CMake 或 meson 包自己的构建目录
+  packages/<name>/package.gn        # GN 包自己那次 gn gen 的 .gn
+  packages/<name>/build/            # 包自己的构建目录（gn ninja、cmake、meson）
   packages/<name>/gen/              # 该包 GN action 的 depfile
 
 ./.gnb/（加 -g 为 ~/.gnb）          # 包缓存，config 时固定

@@ -3,7 +3,7 @@
     <out>/.gn                      GN's dotfile (written by `configure`)
     <out>/build.json               the plan
     <out>/packages/<name>/BUILD.gn registration of one package with the GN build
-    <out>/packages/<name>/build/   a package's own build directory (non-GN packages)
+    <out>/packages/<name>/build/   the package's own build directory
 """
 
 import functools
@@ -20,9 +20,11 @@ from . import BuildBackend, toolchain
 from .cmake import CMakeBackend
 from .gn import GNBackend
 from .meson import MesonBackend
+from .prebuilt import PrebuiltBackend
 
 BACKENDS = {
     "gn": GNBackend, "cmake": CMakeBackend, "meson": MesonBackend,
+    "prebuilt": PrebuiltBackend,
 }
 
 
@@ -110,13 +112,11 @@ class OutputDir:
         """Configure every package, register it with GN, then write `.gn` and run `gn gen`."""
         toolchain.check_target(self.plan.profile)
         utils.ensure_ignored_dir(self.gn.out_dir)
-        gn_args: dict = {}
         for name, node, backend in self.packages():
             with log.progress(f"configuring {name} ({backend.name})"):
                 backend.configure(name, node)
                 self._register(name, node, backend)
-            gn_args.update(backend.gn_args(name, node))
-        self.gn.generate(gn_args)
+        self.gn.generate()
 
     def check_configured(self) -> None:
         if not (self.gn.out_dir / "build.ninja").is_file():
@@ -139,10 +139,7 @@ class OutputDir:
         limit = ["-j", str(jobs)] if jobs else []  # else ninja's own default
         try:
             for name, node, backend in self.packages():
-                if backend.own_build:
-                    with log.progress(f"building {name} ({backend.name})"):
-                        self._build_package(name, node, backend, limit)
-                else:
+                with log.progress(f"building {name} ({backend.name})"):
                     self._build_package(name, node, backend, limit)
             command = [ninja, "-C", str(self.gn.out_dir), *limit]
             if log.is_verbose():
@@ -158,8 +155,7 @@ class OutputDir:
         self.check_configured()
         ninja = backends.require_tool("ninja")
         for name, node, backend in self.packages():
-            if backend.own_build:
-                with log.progress(f"cleaning {name} ({backend.name})"):
-                    backend.clean(name, node)
+            with log.progress(f"cleaning {name} ({backend.name})"):
+                backend.clean(name, node)
         with log.progress("cleaning project (gn)"):
             utils.run_command([ninja, "-C", str(self.gn.out_dir), "-t", "clean"], "clean")

@@ -45,7 +45,7 @@ def exports(path: Path, where: str, value: object) -> list | dict:
 
 def version_platforms(path: Path, where: str, value: object) -> dict:
     """A version's `platform` table: per `<os>-<cpu>` (target.py's names) the `url` and `hash`
-    that replace the version's own."""
+    that replace the version's own, and `exports` that add to it."""
     table_fields(path, where, value, {"*"})
     for key, entry in value.items():
         os_name, _, cpu = key.partition("-")
@@ -56,8 +56,11 @@ def version_platforms(path: Path, where: str, value: object) -> dict:
                 f"{', '.join(platform_target.CPUS)}"
             )
         entry_where = f'{where}."{key}"'
-        table_fields(path, entry_where, entry, {"url", "hash"})
+        table_fields(path, entry_where, entry, {"url", "hash", "exports"})
         for field, text in entry.items():
+            if field == "exports":
+                exports(path, f"{entry_where}.exports", text)
+                continue
             if not isinstance(text, str):
                 raise GnbError(f"{path}: {entry_where} {field} must be a string")
     return value

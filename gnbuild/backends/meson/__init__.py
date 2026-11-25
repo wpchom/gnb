@@ -48,7 +48,6 @@ def meson_value(value: object) -> str:
 
 class MesonBackend(ExternalBackend):
     name = "meson"
-    entry_file = "meson.build"
 
     def environment(self) -> dict:
         """Compilers for a native configure: meson reads CC, CXX and AR.

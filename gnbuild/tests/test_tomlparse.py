@@ -287,7 +287,7 @@ class TestLibraryPlatform:
 
     RECIPE = (
         '[package]\nname = "lib"\nkind = "library"\n'
-        '[version.default]\nurl = "https://x/sdk.tar.gz"\nentry = "BUILD.gn"\n'
+        '[version.default]\nurl = "https://x/sdk.tar.gz"\n'
         '[version.default.exports]\ninclude_dirs = ["include"]\ndefines = ["BASE"]\n'
         '[version."1.0.0".platform.none-arm]\nhash = "aa"\n'
         '[version."1.0.0".platform.linux-x64]\nurl = "https://x/host.tar.gz"\nhash = "bb"\n'
@@ -317,7 +317,7 @@ class TestLibraryPlatform:
 
 
 class TestLibraryEntry:
-    """A library ships no build system: a `BUILD.gn` describes the files it already has."""
+    """A library is described by its recipe: nothing builds it, so it names no entry."""
 
     def load(self, tmp_path, text):
         directory = tmp_path / "l" / "lib"
@@ -325,32 +325,32 @@ class TestLibraryEntry:
         (directory / "gnb.toml").write_text(text)
         return tp.load_recipe(directory)
 
-    def test_a_library_without_an_entry_is_an_error(self, tmp_path):
+    def test_a_library_without_an_entry_is_fine(self, tmp_path):
         recipe = self.load(
             tmp_path,
             '[package]\nname = "lib"\nkind = "library"\n[version.default]\n'
             'url = "https://x/sdk.tar.gz"\n[version."1.0.0"]\n',
         )
-        with pytest.raises(GnbError, match="a library package names its build file"):
-            inputs.pin_version(recipe, "1.0.0")
+        assert inputs.pin_version(recipe, "1.0.0").entry == ""
 
-    def test_a_library_entry_must_be_a_build_gn(self, tmp_path):
+    def test_a_library_with_an_entry_is_an_error(self, tmp_path):
         recipe = self.load(
             tmp_path,
             '[package]\nname = "lib"\nkind = "library"\n[version.default]\n'
-            'url = "https://x/sdk.tar.gz"\nentry = "CMakeLists.txt"\n[version."1.0.0"]\n',
+            'url = "https://x/sdk.tar.gz"\nentry = "BUILD.gn"\n[version."1.0.0"]\n',
         )
-        with pytest.raises(GnbError, match="described by a BUILD.gn"):
+        with pytest.raises(GnbError, match="a library package names no entry"):
             inputs.pin_version(recipe, "1.0.0")
 
-    def test_a_platform_entry_carries_only_url_and_hash(self, tmp_path):
-        with pytest.raises(GnbError, match="unknown field.*exports"):
-            self.load(
-                tmp_path,
-                '[package]\nname = "lib"\nkind = "library"\n[version.default]\n'
-                'url = "https://x/sdk.tar.gz"\nentry = "BUILD.gn"\n'
-                '[version.default.platform.none-arm.exports]\nlibs = ["lib/libarm.a"]\n',
-            )
+    def test_a_platform_entry_may_carry_the_files_of_that_target(self, tmp_path):
+        recipe = self.load(
+            tmp_path,
+            '[package]\nname = "lib"\nkind = "library"\n[version.default]\n'
+            'url = "https://x/sdk.tar.gz"\n[version.default.exports]\ndefines = ["BASE"]\n'
+            '[version."1.0.0".platform.none-arm.exports]\nlibs = ["lib/libarm.a"]\n',
+        )
+        version = inputs.pin_version(recipe, "1.0.0", Target("none", "arm"))
+        assert version.exports == {"defines": ["BASE"], "libs": ["lib/libarm.a"]}
 
 
 class TestToolchainFile:
