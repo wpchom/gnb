@@ -87,6 +87,8 @@ class ExternalBackend(BuildBackend):
         }
 
     def configure(self, name: str, node: PackageNode) -> None:
+        if not Path(node.entry).is_file():
+            raise GnbError(f"package {name!r}: {node.entry} not found")
         build = Path(node.out)
         state_file = build / STATE_FILE
         previous: dict = {}
@@ -111,12 +113,9 @@ class ExternalBackend(BuildBackend):
 
     def registration(self, name: str, node: PackageNode) -> str:
         return interface.render(
-            name, self.interface_of(name, node), Path(node.out), self.out_dir,
-            backends.require_tool("ninja"), RUNNER, f"package {name!r}",
+            name, self.interface_of(name, node), self.out_dir, f"package {name!r}",
+            (Path(node.out), backends.require_tool("ninja"), RUNNER),
         )
-
-    def targets(self, name: str, node: PackageNode) -> list[dict]:
-        return interface.target_table(self.interface_of(name, node))
 
     def refresh(self, name: str, node: PackageNode) -> None:
         """Let the package's ninja regenerate its own build files (it reruns configure when
@@ -130,9 +129,7 @@ class ExternalBackend(BuildBackend):
         """Run the package's ninja here rather than inside the GN action: ninja shows the
         output of an action only when it ends, so a long package build would look stuck.
         The action then finds nothing to do (it still records what the build read)."""
-        targets = [rel for _, rel in interface.built_targets(
-            self.interface_of(name, node), Path(node.out)
-        )]
+        targets = interface.built_files(self.interface_of(name, node), Path(node.out))
         if not targets:
             return
         command = [backends.require_tool("ninja"), "-C", node.out, *jobs, *targets]

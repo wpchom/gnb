@@ -35,14 +35,14 @@ def test_under_keeps_the_variable_but_escapes_the_path():
 
 
 @pytest.mark.parametrize("name", ["cflags", "_x1", "A"])
-def test_identifier_accepts_gn_variable_names(name):
-    assert gntext.identifier(name, "w") == name
+def test_assignments_accept_gn_variable_names(name):
+    assert gntext.assignments({name: "v"}, "w") == f'  {name} = "v"'
 
 
 @pytest.mark.parametrize("name", ["", "1a", "a-b", "a b", "a.b"])
-def test_identifier_rejects_the_rest_naming_the_origin(name):
+def test_assignments_reject_the_rest_naming_the_origin(name):
     with pytest.raises(GnbError, match="^where: .* is not a valid GN variable name"):
-        gntext.identifier(name, "where")
+        gntext.assignments({name: 1}, "where")
 
 
 def test_assignments_validate_every_key():

@@ -42,8 +42,6 @@ class GNBackend(ExternalBackend):
     # ---- one package
 
     def run_configure(self, name: str, node: PackageNode, previous: dict) -> None:
-        if not Path(node.entry).is_file():
-            raise GnbError(f"package {name!r}: {node.entry} not found")
         root = Path(node.entry).parent
         dotfile = self.package_dir(name) / PACKAGE_DOTFILE
         utils.atomic_write(dotfile, self.package_dotfile_text(node))

@@ -20,6 +20,7 @@ from pathlib import Path
 from .. import GnbError, utils
 from ..plan import Plan
 from ..plan.nodes import PackageNode
+from . import interface
 
 
 def require_tool(name: str) -> str:
@@ -68,10 +69,16 @@ class BuildBackend(ABC):
     def registration(self, name: str, node: PackageNode) -> str:
         raise NotImplementedError
 
+    @abstractmethod
+    def interface_of(self, name: str, node: PackageNode) -> interface.Interface:
+        """What a consumer needs to know about the package (`interface.read_interface`,
+        cached by the backends that build it)."""
+        raise NotImplementedError
+
     def targets(self, name: str, node: PackageNode) -> list[dict]:
         """Every target of the package as plain data (`interface.target_table`), for the GN
-        templates; the default has none."""
-        return []
+        templates."""
+        return interface.target_table(self.interface_of(name, node))
 
     def refresh(self, name: str, node: PackageNode) -> None:
         """Regenerate whatever `registration` reads; the default has nothing to regenerate."""

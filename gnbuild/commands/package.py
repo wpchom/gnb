@@ -21,7 +21,6 @@ class _PackageAction(Command):
             "-g", "--global", dest="global_cache", action="store_true",
             help="use the global cache ~/.gnb instead of ./.gnb",
         )
-        parser.add_argument("-v", "--verbose", action="store_true", help="show details")
 
     @staticmethod
     def cache(args: argparse.Namespace) -> Cache:

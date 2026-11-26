@@ -39,7 +39,11 @@ def main(argv: list[str] | None = None, commands: Sequence | None = None) -> int
     for command in commands:
         command.register(subparsers)
     args = parser.parse_args(argv)
-    log.configure(getattr(args, "verbose", False))
+    # `-v` is declared with SUPPRESS so that a value given before a subcommand survives it;
+    # a command line without one has no attribute at all
+    if not hasattr(args, "verbose"):
+        args.verbose = False
+    log.configure(args.verbose)
     try:
         args.run(args)
     except GnbError as error:

@@ -23,7 +23,6 @@ class BuildCommand(Command):
             "-c", "--clean", action="store_true",
             help="clean, plan again from the arguments `gnb config` recorded, and reconfigure",
         )
-        parser.add_argument("-v", "--verbose", action="store_true", help="show commands")
 
     def run(self, args: argparse.Namespace) -> None:
         plan = Plan.load(args.out)

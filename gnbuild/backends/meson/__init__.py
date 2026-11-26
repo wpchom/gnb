@@ -103,8 +103,6 @@ class MesonBackend(ExternalBackend):
 
     def run_configure(self, name: str, node: PackageNode, previous: dict) -> None:
         source = Path(node.entry).parent
-        if not Path(node.entry).is_file():
-            raise GnbError(f"package {name!r}: {node.entry} not found")
         command = [backends.require_tool("meson"), "setup"]
         if (Path(node.out) / "meson-private").is_dir():
             command.append("--reconfigure")

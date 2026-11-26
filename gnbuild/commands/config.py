@@ -71,9 +71,6 @@ class ConfigCommand(Command):
             help="only make the plan: skip fetching package sources and configuring the build",
         )
         add_download_args(parser)
-        parser.add_argument(
-            "-v", "--verbose", action="store_true", help="print the resolved plan summary"
-        )
 
     def run(self, args: argparse.Namespace) -> None:
         settings, cache = read_download_settings(args), Cache.default_root(args.global_cache)

@@ -39,8 +39,6 @@ class CMakeBackend(ExternalBackend):
 
     def run_configure(self, name: str, node: PackageNode, previous: dict) -> None:
         source = Path(node.entry).parent
-        if not Path(node.entry).is_file():
-            raise GnbError(f"package {name!r}: {node.entry} not found")
         toolchain, launcher = self.toolchain, self.launcher
         command = [
             backends.require_tool("cmake"), "-G", "Ninja", "-S", str(source), "-B", node.out,

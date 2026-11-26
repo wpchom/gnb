@@ -31,6 +31,12 @@ class Command:
             self.name, aliases=[self.alias] if self.alias else [], help=self.help
         )
         parser.set_defaults(run=self.run)
+        # every command declares it, a group and its children alike: SUPPRESS keeps the
+        # value given before the subcommand from being overwritten by the child's default
+        parser.add_argument(
+            "-v", "--verbose", action="store_true", default=argparse.SUPPRESS,
+            help="show details",
+        )
         self.add_args(parser)
         if self.subcommands:
             children = parser.add_subparsers(dest=f"{self.name}_command", required=True)

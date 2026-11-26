@@ -18,8 +18,8 @@ def target(name, **kwargs):
     return TargetInterface(name=name, **kwargs)
 
 
-def text(interface, package="p"):
-    return render(package, interface, BUILD, OUT, "/usr/bin/ninja", RUNNER, "package 'p'")
+def text(interface, package="p", build=(BUILD, "/usr/bin/ninja", RUNNER)):
+    return render(package, interface, OUT, "package 'p'", build)
 
 
 def gn_accepts(source: str) -> bool:
@@ -127,10 +127,55 @@ def test_libraries_outside_the_build_directory_are_linked_not_built():
     assert "usr/lib" not in outputs  # linked, never built here
 
 
+def test_a_target_of_several_files_declares_and_builds_every_one():
+    """A GN `source_set` of two sources is two object files: both are the action's outputs and
+    its targets, or a consumer asks for a file nothing builds."""
+    two = TargetInterface("two", artifact=f"{BUILD}/a.o", libs=[f"{BUILD}/b.o"])
+    rendered = text(Interface({"two": two}, ["two"]))
+    assert (
+        'outputs = [ "$root_build_dir/packages/p/build/a.o", '
+        '"$root_build_dir/packages/p/build/b.o" ]'
+    ) in rendered
+    assert '"--targets",\n    "a.o",\n    "b.o",\n' in rendered
+    assert '"a.o",\n    "b.o",\n  ]' in rendered  # the nested ninja builds both too
+
+
+def test_a_file_built_once_is_declared_once():
+    shared = f"{BUILD}/shared.o"
+    a = target("a", libs=[shared])
+    b = target("b", libs=[shared])
+    rendered = text(Interface({"a": a, "b": b}, ["a", "b"]))
+    declared = rendered.split("outputs = [")[1].split("]")[0]
+    assert declared.count("shared.o") == 1  # one build makes it, however many link it
+    assert rendered.count('"$root_build_dir/packages/p/build/shared.o"') == 3  # + two configs
+
+
+def test_a_target_of_several_files_does_not_hide_libraries_outside_the_build_directory():
+    both = TargetInterface("a", artifact=f"{BUILD}/a.o", libs=["/system/libx.a", f"{BUILD}/b.o"])
+    rendered = text(Interface({"a": both}, ["a"]))
+    assert '"/system/libx.a"' in rendered
+    assert "system/libx" not in rendered.split("outputs =")[1].split("]")[0]
+
+
+def test_a_library_name_is_still_a_linker_switch():
+    interface = Interface({"a": target("a", libs=["m", "-pthread"])}, ["a"])
+    rendered = text(interface)
+    assert 'libs = [ "$root_build_dir/packages/p/build/liba.a", "m", "-pthread" ]' in rendered
+
+
 def test_a_header_only_package_has_no_action():
     rendered = text(Interface({"h": TargetInterface("h", include_dirs=["/h"])}, ["h"]))
     assert "action(" not in rendered and "public_deps = [ \":p__build\"" not in rendered
     assert 'group("h")' in rendered and 'group("default")' in rendered
+
+
+def test_a_prebuilt_package_is_rendered_without_a_build():
+    """`build=None`: its libraries exist already, so nothing waits for an action."""
+    lib = TargetInterface("v", artifact="/src/libv.a", libs=["/src/libw.a"])
+    rendered = text(Interface({"v": lib}, ["v"]), build=None)
+    assert "action(" not in rendered and "p__build" not in rendered
+    assert 'libs = [ "/src/libv.a", "/src/libw.a" ]' in rendered
+    assert 'group("v")' in rendered and 'group("default")' in rendered
 
 
 @pytest.mark.parametrize("name", ["default", "p__build", "x_link", "x_public"])

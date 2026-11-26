@@ -371,7 +371,7 @@ class TestMeson:
     def test_the_packages_and_their_targets_are_written_with_the_output_info(self, capsys, work):
         project = self.meson_project(work)
         assert gnb(capsys, "config", "out", "-b", project)[0] == 0
-        written = json.loads((work / "out" / "output" / "packages" / "info.json").read_text())
+        written = json.loads((work / "out" / "pkginfo.json").read_text())
         # the plan's packages as a list (GN rejects a scope key like `arm-none-eabi-gcc`)
         package = written["packages"][0]
         assert package["name"] == "mesh"
@@ -390,7 +390,7 @@ class TestMeson:
         # GN's read_file fails the whole file on a float and on an integer beyond its 32 bits
         project = self.meson_project(work, f"[deps.mesh]\noptions = {{ greeting = {value} }}\n")
         assert gnb(capsys, "config", "out", "-b", project)[0] == 0
-        written = json.loads((work / "out" / "output" / "packages" / "info.json").read_text())
+        written = json.loads((work / "out" / "pkginfo.json").read_text())
         assert written["packages"][0]["options"] == [["greeting", value]]
 
     def test_meson_must_be_installed(self, capsys, work, monkeypatch):
@@ -634,7 +634,7 @@ class TestCMakeFindsNothingOnTheHostWhenCrossBuilding:
         cache = (work / "out" / "packages" / "calc" / "build" / "CMakeCache.txt").read_text()
         assert f"CMAKE_SYSROOT:UNINITIALIZED={sdk / 'tcroot'}" in cache
         assert "sysroot" not in (work / "out" / ".gn").read_text()  # GN reads it from a file
-        written = json.loads((work / "out" / "output" / "toolchain.json").read_text())
+        written = json.loads((work / "out" / "toolchain.json").read_text())
         assert written == {
             "style": "gcc", "prefix": "arm-none-eabi-", "cc": "gcc", "cxx": "g++", "ar": "ar",
             "sysroot": str(sdk / "tcroot"),
@@ -763,7 +763,8 @@ class TestProject:
             work / "app", {"calc": {"files": CMAKE_CALC, "entry": "CMakeLists.txt"}}, CALC_MAIN
         )
         gnb(capsys, "config", "out", "-b", project, "--skip")
-        assert not (work / "out" / "packages").exists() and not (work / "out" / ".gn").exists()
+        assert not (work / "out" / "packages").exists()  # nothing is registered
+        assert not (work / "out" / ".gn").exists()
 
     def test_config_with_skip_still_writes_what_the_plan_says(self, capsys, work):
         # nothing is configured, so the packages have no targets yet, but the plan is complete
@@ -771,9 +772,9 @@ class TestProject:
             work / "app", {"calc": {"files": CMAKE_CALC, "entry": "CMakeLists.txt"}}, CALC_MAIN
         )
         assert gnb(capsys, "config", "out", "-b", project, "--skip")[0] == 0
-        toolchain = json.loads((work / "out" / "output" / "toolchain.json").read_text())
+        toolchain = json.loads((work / "out" / "toolchain.json").read_text())
         assert toolchain["cc"] and "name" not in toolchain
-        written = json.loads((work / "out" / "output" / "packages" / "info.json").read_text())
+        written = json.loads((work / "out" / "pkginfo.json").read_text())
         assert written["project"]["name"] == "app"
         assert [package["name"] for package in written["packages"]] == ["calc"]
         assert written["packages"][0]["targets"] == []
@@ -1032,7 +1033,7 @@ class TestPackageGni:
 
     def test_a_template_can_ask_for_what_the_plan_says_about_a_package(self, capsys, work):
         gnb(capsys, "config", "out", "-b", self.project(work))
-        written = json.loads((work / "out" / "output" / "packages" / "info.json").read_text())
+        written = json.loads((work / "out" / "pkginfo.json").read_text())
         # everything the plan knows about the package: a template needs no second source
         assert written["packages"] == [{
             "name": "kit", "kind": "binary", "version": "1.0.0", "license": "", "deps": [],
@@ -1047,7 +1048,7 @@ class TestPackageGni:
 
     def test_the_build_is_regenerated_when_the_output_info_changes(self, capsys, work):
         gnb(capsys, "config", "out", "-b", self.project(work))
-        info = work / "out" / "output" / "packages" / "info.json"
+        info = work / "out" / "pkginfo.json"
         info.write_text(info.read_text().replace('"version": "1.0.0"', '"version": "2.0.0"'))
         stamp = (work / "out" / "build.ninja.stamp").stat().st_mtime
         os.utime(info, (stamp + 2, stamp + 2))  # newer than gn gen's stamp, not in its tick

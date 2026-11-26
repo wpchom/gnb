@@ -2,7 +2,7 @@
 # `toolchain.json` names the style (styles/<style>.gni), which defines `gnb_toolchain` and gets
 # the rest. Read here rather than in `BUILDCONFIG.gn`: this file is its only reader, so it is no
 # more global than the toolchain it builds.
-_toolchain = read_file("${gnb_output_dir}/output/toolchain.json", "json")
+_toolchain = read_file("${gnb_output_dir}/toolchain.json", "json")
 _style = _toolchain.style
 import("${gnb_template_dir}/styles/${_style}.gni")
 

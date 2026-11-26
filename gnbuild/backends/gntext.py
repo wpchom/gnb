@@ -30,15 +30,10 @@ def literal(value) -> str:
     raise GnbError(f"cannot render {value!r} as a GN value")
 
 
-def identifier(name: str, where: str) -> str:
-    """`name` unchanged if it is a valid GN variable name, else a GnbError naming `where`."""
-    if not _IDENTIFIER_RE.match(name):
-        raise GnbError(f"{where}: {name!r} is not a valid GN variable name")
-    return name
-
-
 def assignments(values: dict, where: str, indent: str = "  ") -> str:
-    """`key = value` lines for a flat dict of GN-renderable values."""
-    return "\n".join(
-        f"{indent}{identifier(key, where)} = {literal(value)}" for key, value in values.items()
-    )
+    """`key = value` lines for a flat dict of GN-renderable values; every key must be a GN
+    variable name."""
+    for key in values:
+        if not _IDENTIFIER_RE.match(key):
+            raise GnbError(f"{where}: {key!r} is not a valid GN variable name")
+    return "\n".join(f"{indent}{key} = {literal(value)}" for key, value in values.items())

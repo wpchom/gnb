@@ -29,7 +29,7 @@ declare_args() {
 # the file `gnb config` writes. Read here, once per `gn gen`, so no other GN file has to look at
 # it: they use this variable. The toolchain has its own file, read in `BUILD.gn` where it is
 # used.
-gnb_packages_info = read_file("${gnb_output_dir}/output/packages/info.json", "json")
+gnb_packages_info = read_file("${gnb_output_dir}/pkginfo.json", "json")
 
 # GN does not set these itself
 if (gnb_target_os != "") {

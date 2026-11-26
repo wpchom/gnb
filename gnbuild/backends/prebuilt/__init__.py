@@ -93,9 +93,6 @@ class PrebuiltBackend(BuildBackend):
         self.interface_of(name, node)  # fail at config, not inside GN
 
     def registration(self, name: str, node: PackageNode) -> str:
-        return interface.render_prebuilt(
+        return interface.render(
             name, self.interface_of(name, node), self.out_dir, f"package {name!r}"
         )
-
-    def targets(self, name: str, node: PackageNode) -> list[dict]:
-        return interface.target_table(self.interface_of(name, node))

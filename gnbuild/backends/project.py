@@ -2,8 +2,8 @@
 
     <out>/.gn                      GN's dotfile (written by `configure`)
     <out>/build.json               the plan (`gnb build`/`gnb config` replan from it)
-    <out>/output/toolchain.json     the profile's toolchain (read in templates/BUILD.gn)
-    <out>/output/packages/info.json  the plan, its scripts and targets (GN: `gnb_packages_info`)
+    <out>/toolchain.json           the profile's toolchain (read in templates/BUILD.gn)
+    <out>/pkginfo.json             the plan, its scripts and targets (GN: `gnb_packages_info`)
     <out>/packages/<name>/BUILD.gn registration of one package with the GN build
     <out>/packages/<name>/build/   the package's own build directory
 """
@@ -33,12 +33,12 @@ BACKENDS = {
 
 
 # The two files GN reads, and the only things it knows about the plan: the profile's toolchain
-# (`<out>/output/toolchain.json`, never changes once configured) and what the plan says about the
-# packages, their scripts and their targets (`<out>/output/packages/info.json`, written again
-# once the packages are configured). `BUILDCONFIG.gn` reads both, once each; `build.json` stays
-# the record `gnb build`/`gnb config` replan from, and GN never reads it.
-TOOLCHAIN_FILE = Path("output", "toolchain.json")
-INFO_FILE = Path("output", "packages", "info.json")
+# (`<out>/toolchain.json`, never changes once configured) and what the plan says about the
+# packages, their scripts and their targets (`<out>/pkginfo.json`, written again once the
+# packages are configured). `BUILDCONFIG.gn` reads both, once each; `build.json` stays the
+# record `gnb build`/`gnb config` replan from, and GN never reads it.
+TOOLCHAIN_FILE = Path("toolchain.json")
+INFO_FILE = Path("pkginfo.json")
 
 
 def _gn_value(value: object) -> object:
@@ -79,7 +79,7 @@ class OutputDir:
         return self.backends["gn"]
 
     def gn_info(self, targets: dict[str, list[dict]]) -> dict:
-        """`<out>/output/packages/info.json`: the scripts the packages ship (dependency order)
+        """`<out>/pkginfo.json`: the scripts the packages ship (dependency order)
         and, per package, what the plan knows about it (name, kind, version and license,
         dependencies, entry, where it came from, its source, recipe, build and gen directories,
         configs and options) and its targets (`targets`: package -> `interface.target_table`,
@@ -192,15 +192,15 @@ class OutputDir:
         return True
 
     def toolchain_info(self) -> dict:
-        """`<out>/output/toolchain.json`: the profile's toolchain as GN's `gnb_toolchain` takes
+        """`<out>/toolchain.json`: the profile's toolchain as GN's `gnb_toolchain` takes
         it (every `Toolchain` field but its `name`, which is only how the profile spelled it)."""
         chain = asdict(self.plan.profile.toolchain)
         chain.pop("name")
         return chain
 
     def write_info(self, targets: dict[str, list[dict]] | None = None) -> None:
-        """Write the two files the GN templates ask for: `<out>/output/toolchain.json` (from the
-        plan alone) and `<out>/output/packages/info.json` (`targets`: package ->
+        """Write the two files the GN templates ask for: `<out>/toolchain.json` (from the
+        plan alone) and `<out>/pkginfo.json` (`targets`: package ->
         `interface.target_table`; empty until the packages are configured).
 
         Both are written as soon as the plan is, so a `gnb config --skip`, or a package that
