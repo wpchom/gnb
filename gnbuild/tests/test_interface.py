@@ -67,9 +67,9 @@ def test_built_artifacts_are_declared_outputs_and_consumers_wait_for_the_action(
     assert 'outputs = [ "$root_build_dir/packages/p/build/libb.a", ' in rendered
     assert '"$root_build_dir/packages/p/build/liba.a" ]' in rendered
     assert (
-        'group("a") {\n  public_configs = [ ":a_public" ]\n  public_deps = [ ":p__build" ]'
-        in rendered
-    )
+        'group("a") {\n  public_configs = [ ":a_public" ]\n'
+        '  public_deps = [ ":b", ":p_build" ]'
+    ) in rendered
     assert 'group("default") {\n  public_deps = [ ":a" ]' in rendered
 
 
@@ -82,9 +82,10 @@ def test_a_consumer_links_the_dependencies_but_gets_only_the_targets_own_require
         ["a"],
     )
     rendered = text(interface)
-    assert 'config("a_public") {\n  defines = ["A"]\n  configs = [ ":a_link" ]' in rendered
-    assert 'config("a_link") {' in rendered and 'configs = [ ":b_link" ]' in rendered
-    assert ":b_public" not in rendered.split('config("a_public")')[1].split("}")[0]
+    a_public = rendered.split('config("a_public")')[1].split("}")[0]
+    assert 'defines = ["A"]' in a_public
+    # b is linked by naming it, not by nesting its config into a's
+    assert "\n  configs = [" not in rendered
 
 
 def test_link_options_and_directories_reach_the_consumers_link():
@@ -165,7 +166,7 @@ def test_a_library_name_is_still_a_linker_switch():
 
 def test_a_header_only_package_has_no_action():
     rendered = text(Interface({"h": TargetInterface("h", include_dirs=["/h"])}, ["h"]))
-    assert "action(" not in rendered and "public_deps = [ \":p__build\"" not in rendered
+    assert "action(" not in rendered and "public_deps = [ \":p_build\"" not in rendered
     assert 'group("h")' in rendered and 'group("default")' in rendered
 
 
@@ -173,12 +174,12 @@ def test_a_prebuilt_package_is_rendered_without_a_build():
     """`build=None`: its libraries exist already, so nothing waits for an action."""
     lib = TargetInterface("v", artifact="/src/libv.a", libs=["/src/libw.a"])
     rendered = text(Interface({"v": lib}, ["v"]), build=None)
-    assert "action(" not in rendered and "p__build" not in rendered
+    assert "action(" not in rendered and "p_build" not in rendered
     assert 'libs = [ "/src/libv.a", "/src/libw.a" ]' in rendered
     assert 'group("v")' in rendered and 'group("default")' in rendered
 
 
-@pytest.mark.parametrize("name", ["default", "p__build", "x_link", "x_public"])
+@pytest.mark.parametrize("name", ["default", "p_build", "x_public"])
 def test_names_gnb_generates_are_refused(name):
     with pytest.raises(GnbError, match="clashes with a name gnb generates"):
         text(Interface({name: target(name)}, [name]))

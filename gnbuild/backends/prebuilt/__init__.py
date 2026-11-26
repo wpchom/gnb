@@ -1,98 +1,93 @@
 """Prebuilt libraries: a package that ships headers and library files, built by no one here.
 
 A vendor SDK or a binary release has nothing to configure or build, so nothing runs: the
-recipe says what the package contains and what using it needs, and `gnb config` renders it.
+package's recipe directory holds a `BUILD.gn` that says what the files are and what using them
+needs, and `gnb config` translates its variables and writes it to
+`<out>/packages/<name>/BUILD.gn`.
 
-    [version.default.exports]
-    include_dirs = ["include"]                # relative to the source directory
-    defines = ["VENDOR_STATIC"]
-    cflags = ["-pthread"]
-    ldflags = ["-Wl,--gc-sections"]
-    system_libs = ["m"]                       # linked as `-lm`
+    # <recipe dir>/BUILD.gn
+    config("vendor_public") {
+      include_dirs = [ "${srcdir}/include" ]
+      defines = [ "VENDOR_STATIC" ]
+      libs = [ "${srcdir}/lib/libvendor.a" ]
+    }
 
-    [version."1.0.0".platform."linux-x64".exports]
-    libs = ["lib/libvendor.a"]                # files, in link order
+    group("vendor") {
+      public_configs = [ ":vendor_public" ]
+    }
 
-`libs` are files relative to the source directory (or absolute). Each becomes a target named
-like the file without its `lib` prefix and extension (`vendor`, `helper`), and every target
-carries the shared `include_dirs`, `defines`, `cflags`, `ldflags` and `system_libs`. A
-consumer of any of them links all of the package's libraries: they come from one SDK and need
-each other (GN's configs cannot form a cycle, so each target carries every file), and GN links
-static libraries inside a group, so their order does not matter.
+    group("default") {
+      public_deps = [ ":vendor" ]
+    }
+
+`${srcdir}`, `${pkgdir}`, `${version}` and `${project_dir}` are replaced when the file is
+written; everything else is GN's own, so a package of several libraries, of a library and the
+ones it needs, or of per-platform files says so in the shape it wants (`target_os` and
+`target_cpu` are the build's, not the host's). The recipe keeps `url`, `hash` and `platform`
+and names no `exports`: the file is the description.
+
+Two things a `BUILD.gn` must keep in mind: a `libs` list is assigned (`libs = []`) before it is
+extended inside an `if` (GN does not report an unset variable, it just links nothing), and a
+`${...}` other than the four above is refused at `gnb config` rather than left to GN.
 """
 
-import os
 from pathlib import Path
 
 from ... import GnbError, utils
 from ...plan.nodes import PackageNode
-from .. import BuildBackend, interface
+from .. import BuildBackend
 
-# longest first, so `libvendor.dll.a` loses `.dll.a` and not just `.a`
-LIBRARY_SUFFIXES = (".dll.a", ".dylib", ".dll", ".lib", ".so", ".a", ".o")
-
-
-def target_name(file: str) -> str:
-    """`lib/libvendor.a` -> `vendor`: the GN target a library file is exposed as."""
-    stem = Path(file).name
-    for suffix in LIBRARY_SUFFIXES:
-        if stem.endswith(suffix):
-            stem = stem[: -len(suffix)]
-            break
-    return stem[3:] if stem.startswith("lib") and len(stem) > 3 else stem
+BUILD_FILE = "BUILD.gn"
+# what a package's BUILD.gn may name of the plan
+VARIABLES = ("srcdir", "pkgdir", "version", "project_dir")
 
 
 class PrebuiltBackend(BuildBackend):
     name = "prebuilt"
 
-    def interface_of(self, name: str, node: PackageNode) -> interface.Interface:
-        exports = node.exports if isinstance(node.exports, dict) else {}
-        root = Path(node.root).resolve()
-        values = {"srcdir": str(root)}
+    @staticmethod
+    def template_of(node: PackageNode) -> Path:
+        """The `BUILD.gn` the package ships, beside its recipe."""
+        return Path(node.recipe).parent / BUILD_FILE
 
-        def expanded(key: str) -> list[str]:
-            return [utils.expand_variables(item, values) for item in exports.get(key, [])]
-
-        files = []
-        for item in expanded("libs"):
-            file = Path(item) if os.path.isabs(item) else root / item
-            if not file.is_file():
-                raise GnbError(f"package {name!r}: library {item!r} is not a file in {root}")
-            files.append(file)
-        include_dirs = []
-        for item in expanded("include_dirs"):
-            directory = Path(item) if os.path.isabs(item) else root / item
-            if not directory.is_dir():
-                raise GnbError(f"package {name!r}: include_dir {item!r} is not a directory")
-            include_dirs.append(str(directory))
-        if not files and not include_dirs:
+    def _text(self, name: str, node: PackageNode) -> str:
+        template = self.template_of(node)
+        try:
+            text = template.read_text(encoding="utf-8")
+        except OSError as error:
             raise GnbError(
-                f"package {name!r}: a library package must declare exports libs (files) "
-                "or include_dirs (headers only)"
+                f"package {name!r}: cannot read {template}: {error}; a library package is "
+                f"described by a {BUILD_FILE} beside its recipe"
+            ) from error
+        text = utils.expand_variables(text, {
+            "srcdir": node.root,
+            "pkgdir": str(template.parent),
+            "version": node.version,
+            "project_dir": self.plan.project.root,
+        })
+        if "${" in text:
+            left = text[text.index("${"):].split("}")[0] + "}"
+            raise GnbError(
+                f"package {name!r}: {template} uses {left}, which is not one of "
+                f"{', '.join('${' + key + '}' for key in VARIABLES)}"
             )
-        shared = dict(
-            include_dirs=include_dirs, defines=expanded("defines"), cflags=expanded("cflags"),
-            ldflags=expanded("ldflags"), libs=expanded("system_libs"),
-        )
-        targets: dict[str, interface.TargetInterface] = {}
-        for file in files:
-            lib = target_name(str(file))
-            if lib in targets:
-                raise GnbError(f"package {name!r}: two libraries are named {lib!r} ({file.name})")
-            # one SDK: whoever links one library links the others it ships with
-            others = [str(other) for other in files if other != file]
-            targets[lib] = interface.TargetInterface(
-                name=lib, artifact=str(file), libs=[*shared["libs"], *others],
-                **{key: value for key, value in shared.items() if key != "libs"},
-            )
-        if not files:  # headers only: one target named like the package
-            targets[name] = interface.TargetInterface(name=name, **shared)
-        return interface.Interface(targets, list(targets))
+        return text
 
     def configure(self, name: str, node: PackageNode) -> None:
-        self.interface_of(name, node)  # fail at config, not inside GN
+        self._text(name, node)  # fail at config, not inside the project's `gn gen`
 
     def registration(self, name: str, node: PackageNode) -> str:
-        return interface.render(
-            name, self.interface_of(name, node), self.out_dir, f"package {name!r}"
+        return self._text(name, node)
+
+    def interface_of(self, name: str, node: PackageNode):
+        """None: this package has no `Interface` to read back — its `BUILD.gn` is the answer,
+        so nothing is rendered from a target list."""
+        raise GnbError(
+            f"package {name!r}: a prebuilt package is described by its {BUILD_FILE}, "
+            "not by an interface gnb reads back"
         )
+
+    def targets(self, name: str, node: PackageNode) -> list[dict]:
+        """Empty: what `gnb_packages_info.packages[*].targets` holds for it (the templates that
+        use it name the package's `BUILD.gn` targets directly)."""
+        return []

@@ -13,10 +13,9 @@
 #   }
 #
 # `deps` become public_deps, `configs` public_configs, of a group the consumer
-# depends on. A CMake or meson package has the configs `<target>_public` (what
-# the target asks of its consumers) and `<target>_link` for each target of its
-# closure. Without `deps` it is still
-# the whole package that is depended on; `configs` only adds to it.
+# depends on. A CMake or meson package has one config per target,
+# `<target>_public`: what that target asks of its consumers. Without `deps` it
+# is still the whole package that is depended on; `configs` only adds to it.
 #
 
 template("gnb_package") {

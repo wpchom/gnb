@@ -711,7 +711,7 @@ class TestGNPackage:
         build(capsys, work / "out")
         assert program(work / "out") == "1"
         registered = (work / "out" / "packages" / "star" / "BUILD.gn").read_text()
-        assert 'action("star__build")' in registered  # one action runs the package's ninja
+        assert 'action("star_build")' in registered  # one action runs the package's ninja
         assert (work / "out" / "packages" / "star" / "package.gn").is_file()
         assert (work / "out" / "packages" / "star" / "build" / "build.ninja").is_file()
 
@@ -1295,21 +1295,47 @@ executable("app") {
 
 
 class TestPrebuiltLibrary:
-    """`kind = "library"`: files that are already built, described by the recipe.
+    """`kind = "library"`: files that are already built, described by a `BUILD.gn`.
 
-    Nothing runs for it: no entry, no configure, no `gn gen`. Its `exports` say what the
-    files are, and `gnb config` renders the same configs and groups as any other package.
+    Nothing runs for it: no entry, no configure, no `gn gen` of its own. The package ships a
+    `BUILD.gn` beside its recipe, and `gnb config` translates its variables and writes it to
+    `<out>/packages/<name>/BUILD.gn`.
     """
 
     HEADER = (
         "#ifndef VENDOR_H\n#define VENDOR_H\nint vendor_value(void);\n"
-        "#ifndef VENDOR_STATIC\n#error \"an exports define did not reach the consumer\"\n"
+        "#ifndef VENDOR_STATIC\n#error \"a define did not reach the consumer\"\n"
         "#endif\n#endif\n"
     )
     MAIN = (
         '#include <stdio.h>\n#include "vendor.h"\n'
         'int main(void) { printf("%d\\n", vendor_value()); return 0; }\n'
     )
+    # one SDK of two libraries that need each other; a consumer of either links both
+    BUILD_GN = """config("vendor_public") {
+  include_dirs = [ "${srcdir}/include" ]
+  defines = [ "VENDOR_STATIC" ]
+  libs = [ "${srcdir}/lib/libvendor.a", "${srcdir}/lib/libhelper.a" ]
+}
+
+config("helper_public") {
+  include_dirs = [ "${srcdir}/include" ]
+  defines = [ "VENDOR_STATIC" ]
+  libs = [ "${srcdir}/lib/libhelper.a", "${srcdir}/lib/libvendor.a" ]
+}
+
+group("vendor") {
+  public_configs = [ ":vendor_public" ]
+}
+
+group("helper") {
+  public_configs = [ ":helper_public" ]
+}
+
+group("default") {
+  public_deps = [ ":vendor", ":helper" ]
+}
+"""
 
     def sdk(self, work):
         """A vendor SDK on disk: libvendor.a needs libhelper.a, so the order matters."""
@@ -1328,16 +1354,16 @@ class TestPrebuiltLibrary:
             subprocess.run(["ar", "rcs", archive, sdk / f"{library}.o"], check=True)
         return sdk
 
-    def project(self, work, libs='["lib/libvendor.a", "lib/libhelper.a"]', deps=""):
+    def project(self, work, build_gn=None):
         sdk = self.sdk(work)
         root = write_project(work / "app", "[deps.vendor]\n")
-        write_files(root / "packages" / "v" / "vendor", {"gnb.toml": (
-            '[package]\nname = "vendor"\nkind = "library"\n'
-            f'[version.default]\nurl = "{sdk}"\n'
-            '[version.default.exports]\ninclude_dirs = ["include"]\ndefines = ["VENDOR_STATIC"]\n'
-            f'[version."1.0.0"]\n{deps}'
-            f'[version."1.0.0".platform.{self.platform_key()}.exports]\nlibs = {libs}\n'
-        )})
+        write_files(root / "packages" / "v" / "vendor", {
+            "gnb.toml": (
+                '[package]\nname = "vendor"\nkind = "library"\n'
+                f'[version.default]\nurl = "{sdk}"\n[version."1.0.0"]\n'
+            ),
+            "BUILD.gn": self.BUILD_GN if build_gn is None else build_gn,
+        })
         write_files(root, {
             "main.c": self.MAIN,
             "BUILD.gn": 'gnb_package("vendor") {}\n\nexecutable("app") {\n'
@@ -1345,17 +1371,14 @@ class TestPrebuiltLibrary:
         })
         return root
 
-    @staticmethod
-    def platform_key():
-        from gnbuild.plan import target
-        return target.host_key()
-
-    def test_the_recipe_alone_registers_the_sdk(self, capsys, work):
-        """No entry, no `gn gen`: the registration is rendered from `exports`."""
+    def test_the_packages_build_gn_is_translated_and_registered(self, capsys, work):
+        """No entry, no `gn gen`: the file is copied with its variables replaced."""
         project = self.project(work)
         assert gnb(capsys, "config", "out", "-b", project)[0] == 0
         registered = (work / "out" / "packages" / "vendor" / "BUILD.gn").read_text()
-        assert "action(" not in registered and "VENDOR_STATIC" in registered
+        assert "${srcdir}" not in registered
+        assert f'libs = [ "{work / "sdk" / "lib" / "libvendor.a" }"' in registered
+        assert "VENDOR_STATIC" in registered
         assert not (work / "out" / "packages" / "vendor" / "build").exists()
         build(capsys, work / "out")
         assert program(work / "out") == "42"  # vendor_value() needs helper_value()
@@ -1374,32 +1397,43 @@ class TestPrebuiltLibrary:
 
     def test_the_order_of_the_libraries_does_not_matter_to_the_link(self, capsys, work):
         # GN links static libraries inside a --start-group, so mutual references resolve
-        project = self.project(work, libs='["lib/libhelper.a", "lib/libvendor.a"]')
+        reversed_libs = self.BUILD_GN.replace(
+            'libs = [ "${srcdir}/lib/libvendor.a", "${srcdir}/lib/libhelper.a" ]',
+            'libs = [ "${srcdir}/lib/libhelper.a", "${srcdir}/lib/libvendor.a" ]',
+        )
+        project = self.project(work, build_gn=reversed_libs)
         assert gnb(capsys, "config", "out", "-b", project)[0] == 0
         build(capsys, work / "out")
         assert program(work / "out") == "42"
 
-    @pytest.mark.parametrize(
-        "libs, message",
-        [
-            ('["lib/libnope.a"]', "library 'lib/libnope.a' is not a file"),
-            ('["lib/libvendor.a", "lib/libvendor.a"]', "two libraries are named 'vendor'"),
-        ],
-    )
-    def test_a_bad_library_list_fails_at_config(self, capsys, work, libs, message):
-        project = self.project(work, libs=libs)
+    def test_an_unknown_variable_is_refused_at_config(self, capsys, work):
+        project = self.project(
+            work, build_gn='group("default") {\n  libs = [ "${nope}/x.a" ]\n}\n'
+        )
         code, _, err = gnb(capsys, "config", "out", "-b", project)
-        assert code == 2 and message in err
+        assert code == 2 and "${nope}" in err and "${srcdir}" in err
+
+    def test_a_library_package_needs_the_build_file(self, capsys, work):
+        project = self.project(work)
+        (project / "packages" / "v" / "vendor" / "BUILD.gn").unlink()
+        code, _, err = gnb(capsys, "config", "out", "-b", project)
+        assert code == 2 and "is described by a BUILD.gn beside its recipe" in err
 
     def test_headers_only_needs_no_libraries(self, capsys, work):
         sdk = self.sdk(work)
         root = write_project(work / "app", "[deps.vendor]\n")
-        write_files(root / "packages" / "v" / "vendor", {"gnb.toml": (
-            '[package]\nname = "vendor"\nkind = "library"\n'
-            f'[version.default]\nurl = "{sdk}"\n'
-            '[version.default.exports]\ninclude_dirs = ["include"]\ndefines = ["VENDOR_STATIC"]\n'
-            '[version."1.0.0"]\n'
-        )})
+        write_files(root / "packages" / "v" / "vendor", {
+            "gnb.toml": (
+                '[package]\nname = "vendor"\nkind = "library"\n'
+                f'[version.default]\nurl = "{sdk}"\n[version."1.0.0"]\n'
+            ),
+            "BUILD.gn": (
+                'config("vendor_public") {\n'
+                '  include_dirs = [ "${srcdir}/include" ]\n  defines = [ "VENDOR_STATIC" ]\n}\n'
+                'group("vendor") { public_configs = [ ":vendor_public" ] }\n'
+                'group("default") { public_deps = [ ":vendor" ] }\n'
+            ),
+        })
         write_files(root, {
             "main.c": '#include <stdio.h>\n#include "vendor.h"\n'
                       'int main(void) { puts("hdr"); return 0; }\n',
