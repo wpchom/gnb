@@ -1,0 +1,207 @@
+"""The `.cps` files packages exchange instead of gnb-private interface data.
+
+A `.cps` document describes one package only: a component per target (usage
+requirements as consumers see them) and the components a consumer gets by
+default. It never names another package — the dependency graph lives in the
+plan, and gnb merges the files in its configure loop. `cps_document` and
+`write_cps` turn an `Interface` into such a document; `read_cps` turns one
+back; `compile_flags_of_document` is what the configure loop injects.
+
+Component fields map to `TargetInterface` fields: `includes` ← `include_dirs`,
+`definitions` ← `defines`, `compile_flags` ← `cflags`, `link_flags` ←
+`["-L" + d for d in lib_dirs] + ldflags`, `link_libraries` ← `libs`,
+`requires` ← `[":" + d for d in link_deps]` (in-package only), and `location`
+is the artifact of an archive/dylib component. Frameworks have no CPS field;
+registration keeps using the in-memory `Interface`, so they never round-trip.
+"""
+
+import json
+from pathlib import Path
+
+from .. import GnbError, utils
+from .interface import Interface, TargetInterface
+
+# the version gnb writes and accepts when reading; the spec-compatible field
+# set used here (components, default_components) has not changed since
+CPS_VERSION = "0.15.0"
+# the directory segment cmake's find_package searches: <prefix>/<name>/cps/
+CPS_SUBDIR = "cps"
+# component types, by what an artifact is (see `_component_type`)
+COMPONENT_TYPES = ("archive", "dylib", "interface")
+
+
+def cps_document(
+    name: str, version: str, interface: Interface, where: str
+) -> dict:
+    """One package's usage requirements as a CPS document dict."""
+    components = {target.name: _component_of(target) for target in interface.targets.values()}
+    missing = [n for n in interface.exports if n not in components]
+    if missing:
+        raise GnbError(f"{where}: exported targets {', '.join(missing)} are not in the interface")
+    return {
+        "cps_version": CPS_VERSION,
+        "name": name,
+        "version": version,
+        "components": components,
+        "default_components": list(interface.exports),
+    }
+
+
+def write_cps(
+    name: str, version: str, interface: Interface, package_dir: Path, where: str
+) -> Path:
+    """Write `<package_dir>/cps/<name>.cps` and return its path."""
+    directory = package_dir / CPS_SUBDIR
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{name}.cps"
+    document = cps_document(name, version, interface, where)
+    utils.atomic_write(path, json.dumps(document, indent=2) + "\n")
+    return path
+
+
+def read_cps(path: Path, where: str) -> Interface:
+    """The `Interface` of a `.cps` document; `path` must be one gnb (or its cmake
+    injection) wrote."""
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise GnbError(f"{where}: cannot read {path}: {e}") from e
+    if not isinstance(document, dict) or document.get("cps_version") != CPS_VERSION:
+        raise GnbError(f"{where}: {path} is not a CPS document of version {CPS_VERSION}")
+    components = document.get("components")
+    if not isinstance(components, dict):
+        raise GnbError(f"{where}: {path}: 'components' is not an object")
+    targets = {name: _target_of(name, component, where) for name, component in components.items()}
+    exports = document.get("default_components")
+    if not isinstance(exports, list) or not all(isinstance(n, str) for n in exports):
+        raise GnbError(f"{where}: {path}: 'default_components' is not a list of names")
+    missing = [n for n in exports if n not in targets]
+    if missing:
+        raise GnbError(f"{where}: {path}: default components {', '.join(missing)} are missing")
+    return Interface(targets=targets, exports=list(exports))
+
+
+def compile_flags_of_document(document: dict, where: str) -> list[str]:
+    """The public compile flags of the default components and everything they
+    require, as `-I`/`-D`/raw flags in dependency order, first occurrence wins."""
+    flags: list[str] = []
+    seen: set[str] = set()
+    for component in _closure_of(document, where):
+        items = [f"-I{directory}" for directory in component.get("includes") or []]
+        items += _define_flags(component.get("definitions"))
+        items += list(component.get("compile_flags") or [])
+        flags += [item for item in items if item not in seen and not seen.add(item)]
+    return flags
+
+
+def _component_of(target: TargetInterface) -> dict:
+    """One target as a CPS component; empty fields are left out of the file."""
+    component = {"type": _component_type(target.artifact)}
+    if component["type"] != "interface":
+        component["location"] = target.artifact
+    if target.include_dirs:
+        component["includes"] = list(target.include_dirs)
+    if target.defines:
+        component["definitions"] = _definitions_of(target.defines)
+    if target.cflags:
+        component["compile_flags"] = list(target.cflags)
+    link_flags = [f"-L{directory}" for directory in target.lib_dirs] + list(target.ldflags)
+    if link_flags:
+        component["link_flags"] = link_flags
+    if target.libs:
+        component["link_libraries"] = list(target.libs)
+    if target.link_deps:
+        component["requires"] = [f":{dep}" for dep in target.link_deps]
+    return component
+
+
+def _component_type(artifact: str) -> str:
+    """The CPS component type an artifact file is: library kinds by suffix, else
+    an interface (header-only) component."""
+    suffix = Path(artifact).suffix.lower()
+    if suffix in (".a", ".lib"):
+        return "archive"
+    if suffix in (".so", ".dylib", ".dll"):
+        return "dylib"
+    return "interface"
+
+
+def _definitions_of(defines: list[str]) -> dict:
+    """CMake-style `NAME`/`NAME=VALUE` defines as CPS's per-config mapping."""
+    return {
+        "*": {
+            name: (value if separator else None)
+            for define in defines
+            for name, separator, value in [define.partition("=")]
+        }
+    }
+
+
+def _target_of(name: str, component: object, where: str) -> TargetInterface:
+    """One CPS component back into a `TargetInterface`."""
+    if not isinstance(component, dict):
+        raise GnbError(f"{where}: CPS component {name!r} is not an object")
+    link_deps = []
+    for dep in component.get("requires") or []:
+        if not (isinstance(dep, str) and dep.startswith(":")):
+            raise GnbError(f"{where}: CPS component {name!r}: bad requires entry {dep!r}")
+        link_deps.append(dep[1:])
+    lib_dirs, ldflags = [], []
+    for flag in component.get("link_flags") or []:
+        if flag.startswith("-L"):
+            lib_dirs.append(flag[2:])
+        else:
+            ldflags.append(flag)
+    return TargetInterface(
+        name=name,
+        artifact=component.get("location") or "",
+        include_dirs=list(component.get("includes") or []),
+        defines=_define_flags(component.get("definitions")),
+        cflags=list(component.get("compile_flags") or []),
+        ldflags=ldflags,
+        lib_dirs=lib_dirs,
+        libs=list(component.get("link_libraries") or []),
+        link_deps=link_deps,
+    )
+
+
+def _define_flags(definitions: object) -> list[str]:
+    """The `NAME`/`NAME=VALUE` compiler flags of CPS `definitions` (any config)."""
+    if not isinstance(definitions, dict):
+        return []
+    flags = []
+    for config, mapping in definitions.items():
+        if not isinstance(mapping, dict):
+            continue
+        flags += [
+            f"-D{name}" if value is None else f"-D{name}={value}"
+            for name, value in mapping.items()
+        ]
+    return flags
+
+
+def _closure_of(document: dict, where: str) -> list[dict]:
+    """The default components and everything they require, dependencies first."""
+    components = document.get("components") or {}
+    if not isinstance(components, dict):
+        raise GnbError(f"{where}: CPS document has no 'components' object")
+    order: list[str] = []
+    seen: set[str] = set()
+
+    def visit(name: str) -> None:
+        if name in seen:
+            return
+        seen.add(name)
+        component = components.get(name)
+        if not isinstance(component, dict):
+            raise GnbError(f"{where}: CPS component {name!r} is not an object")
+        for dep in component.get("requires") or []:
+            if not (isinstance(dep, str) and dep.startswith(":")):
+                raise GnbError(f"{where}: CPS requires {dep!r} must name a component")
+            visit(dep[1:])
+        order.append(name)
+    for name in document.get("default_components") or []:
+        if not isinstance(name, str):
+            raise GnbError(f"{where}: CPS default component {name!r} is not a name")
+        visit(name)
+    return [components[name] for name in order]

@@ -36,7 +36,7 @@ def compiler_sysroot(cc: str) -> str:
     return str(Path(answer).resolve()) if answer and Path(answer).is_dir() else ""
 
 
-def check_target(profile: ProfileNode) -> None:
+def check_target(profile: ProfileNode, out: Path) -> None:
     """Refuse a toolchain that cannot build what the profile targets.
 
     Its style must be a GN file we have and its sysroot (a package's only exists once fetched)
@@ -48,6 +48,14 @@ def check_target(profile: ProfileNode) -> None:
     if not (STYLES_DIR / f"{toolchain.style}.gni").is_file():
         builtin = ", ".join(sorted(p.stem for p in STYLES_DIR.glob("*.gni")))
         raise GnbError(f"toolchain {toolchain.name}: unknown style {toolchain.style!r} ({builtin})")
+    if toolchain.sysroot:
+        sysroot = Path(toolchain.sysroot).resolve()
+        if sysroot == out.resolve() or out.resolve() in sysroot.parents:
+            raise GnbError(
+                f"toolchain {toolchain.name}: its sysroot {toolchain.sysroot} is in the "
+                f"project's output directory {out}, where gnb builds; point it at "
+                "the target's own files outside the output directory"
+            )
     if toolchain.sysroot and not Path(toolchain.sysroot).is_dir():
         raise GnbError(f"toolchain {toolchain.name}: sysroot not found: {toolchain.sysroot}")
     if toolchain.sysroot and not profile_target.cross:

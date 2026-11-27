@@ -5,6 +5,7 @@
     <out>/toolchain.json           the profile's toolchain (read in templates/BUILD.gn)
     <out>/pkginfo.json             the plan, its scripts and targets (GN: `gnb_packages_info`)
     <out>/packages/<name>/BUILD.gn registration of one package with the GN build
+    <out>/packages/<name>/cps/<name>.cps the package's interface, a standard CPS document
     <out>/packages/<name>/build/   the package's own build directory
 """
 
@@ -18,9 +19,12 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .. import GnbError, backends, log, utils
+from ..backends import cps
 from ..plan import Plan
 from ..plan.nodes import PackageNode
 from . import BuildBackend, toolchain
+from . import BuildBackend, toolchain
+from .cps import CPS_SUBDIR
 from .cmake import CMakeBackend
 from .gn import GNBackend
 from .meson import MesonBackend
@@ -39,6 +43,9 @@ BACKENDS = {
 # record `gnb build`/`gnb config` replan from, and GN never reads it.
 TOOLCHAIN_FILE = Path("toolchain.json")
 INFO_FILE = Path("pkginfo.json")
+# the backends whose `.cps` Python writes after configure; cmake's is written by the
+# script gnb injects into its configure, so Python must not write it again
+CPS_IN_PYTHON = ("gn", "prebuilt")
 
 
 def _gn_value(value: object) -> object:
@@ -181,6 +188,61 @@ class OutputDir:
             else:
                 os.environ["PATH"] = saved
 
+    def _compile_configs(self, name: str, node: PackageNode) -> dict:
+        """The package's compile table with every dependency's public compile flags merged
+        in (transitive, plan packages only, binary ones skipped; a dependency's flags first).
+
+        Each dependency's flags come from the `.cps` its configure wrote; the plan's order
+        is dependency-first, so walking `node.deps` depth-first keeps the merge topological.
+        """
+        merged: dict[str, list[str]] = {}
+        for dep in self._deps_closure(name, node):
+            path = self._cps_path(dep, self.plan.packages[dep])
+            try:
+                document = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                raise GnbError(
+                    f"package {name!r} depends on {dep!r}, whose {path} cannot be read "
+                    f"({error}); run `gnb config` again"
+                ) from error
+            flags = cps.compile_flags_of_document(
+                document, f"package {name!r}: dependency {dep!r}"
+            )
+            merged["cflags"] = [
+                *(item for item in flags if item not in merged.get("cflags", [])),
+                *merged.get("cflags", []),
+            ]
+        for key, values in node.configs.items():
+            merged.setdefault(key, [])
+            merged[key] = [*merged[key], *[
+                item for item in values if item not in merged[key]
+            ]]
+        return merged
+
+    def _deps_closure(self, name: str, node: PackageNode) -> list[str]:
+        """The package's dependencies, direct ones first, each name once; binary packages
+        have no interface to merge."""
+        order: list[str] = []
+        seen: set[str] = set()
+
+        def visit(package: str) -> None:
+            if package in seen:
+                return
+            seen.add(package)
+            target = self.plan.packages[package]
+            for dep in target.deps:
+                visit(dep)
+            if package != name and target.kind != "binary":
+                order.append(package)
+
+        for dep in node.deps:
+            visit(dep)
+        return order
+
+    def _cps_path(self, name: str, node: PackageNode) -> Path:
+        """Where the `.cps` of a package lives, whichever backend wrote it."""
+        return self.backend(name, node).package_dir(name) / CPS_SUBDIR / f"{name}.cps"
+
     def _register(self, name: str, node: PackageNode, backend: BuildBackend) -> bool:
         """Write the package's `BUILD.gn` if it changed; True when it did."""
         path = backend.package_dir(name) / "BUILD.gn"
@@ -218,7 +280,8 @@ class OutputDir:
 
     @_uses_tools
     def configure(self) -> None:
-        """Configure every package, register it with GN, then write `.gn` and run `gn gen`.
+        """Configure every package with its dependencies' flags merged in, register it with
+        GN, write its `.cps`, then write `.gn` and run `gn gen`.
 
         Both files GN reads are written before the packages — a package's own `gn gen` imports
         `BUILDCONFIG.gn` and so needs the toolchain and the scripts — and the packages file is
@@ -227,15 +290,21 @@ class OutputDir:
         shortcut: it records what the packages were at this `gnb config`; a package that only
         starts exporting a library later needs `gnb config` again.
         """
-        toolchain.check_target(self.plan.profile)
+        toolchain.check_target(self.plan.profile, self.gn.out_dir)
         utils.ensure_ignored_dir(self.gn.out_dir)
         self.write_info()
         targets: dict[str, list[dict]] = {}
         for name, node, backend in self.packages():
             with log.progress(f"configuring {name} ({backend.name})"):
-                backend.configure(name, node)
+                configs = self._compile_configs(name, node)
+                backend.configure(name, node, configs)
                 self._register(name, node, backend)
                 targets[name] = backend.targets(name, node)
+                if backend.name in CPS_IN_PYTHON:
+                    cps.write_cps(
+                        name, node.version, backend.interface_of(name, node),
+                        backend.package_dir(name), f"package {name!r}",
+                    )
         self.write_info(targets)
         self.gn.generate()
 

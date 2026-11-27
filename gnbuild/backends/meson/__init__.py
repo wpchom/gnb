@@ -98,20 +98,26 @@ class MesonBackend(ExternalBackend):
         utils.atomic_write(path, "\n".join(sections) + "\n")
         return path
 
-    def arguments(self, node: PackageNode, language_key: str) -> list[str]:
-        return [*self.cross_flags(), *self.compile_flags(node, language_key)]
+    def arguments(
+        self, node: PackageNode, language_key: str, configs: dict | None = None
+    ) -> list[str]:
+        return [*self.cross_flags(), *self.compile_flags(node, language_key, configs)]
 
-    def run_configure(self, name: str, node: PackageNode, previous: dict) -> None:
+    def run_configure(
+        self, name: str, node: PackageNode, previous: dict, configs: dict | None = None
+    ) -> None:
         source = Path(node.entry).parent
         command = [backends.require_tool("meson"), "setup"]
         if (Path(node.out) / "meson-private").is_dir():
             command.append("--reconfigure")
         if self.plan.profile.cross:
             command += ["--cross-file", str(self.write_cross_file(node))]
-        link_args = meson_list([*self.cross_flags(), *node.configs.get("ldflags", [])])
+        merged = configs if configs is not None else node.configs
+        link_args = meson_list([*self.cross_flags(), *merged.get("ldflags", [])])
         command += [
-            node.out, str(source), f"-Dc_args={meson_list(self.arguments(node, 'cflags_c'))}",
-            f"-Dcpp_args={meson_list(self.arguments(node, 'cflags_cc'))}",
+            node.out, str(source),
+            f"-Dc_args={meson_list(self.arguments(node, 'cflags_c', merged))}",
+            f"-Dcpp_args={meson_list(self.arguments(node, 'cflags_cc', merged))}",
             f"-Dc_link_args={link_args}", f"-Dcpp_link_args={link_args}",
         ]
         command += [f"-D{key}={meson_value(value)}" for key, value in node.options.items()]

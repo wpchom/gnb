@@ -41,13 +41,17 @@ class GNBackend(ExternalBackend):
 
     # ---- one package
 
-    def run_configure(self, name: str, node: PackageNode, previous: dict) -> None:
+    def run_configure(
+        self, name: str, node: PackageNode, previous: dict, configs: dict | None = None
+    ) -> None:
         root = Path(node.entry).parent
         dotfile = self.package_dir(name) / PACKAGE_DOTFILE
-        utils.atomic_write(dotfile, self.package_dotfile_text(node))
+        merged = configs if configs is not None else node.configs
+        utils.atomic_write(dotfile, self.package_dotfile_text(node, merged))
         self._gn(
             ["gen", str(node.out), "--ide=json"], root, dotfile, f"package {name!r}: gn gen",
         )
+
 
     def dotfile_text(
         self, name: str, version: str, root: str, configs: dict, options: dict
@@ -88,11 +92,12 @@ class GNBackend(ExternalBackend):
             "",
         ])
 
-    def package_dotfile_text(self, node: PackageNode) -> str:
+    def package_dotfile_text(self, node: PackageNode, configs: dict | None = None) -> str:
         """One package's own `.gn`: its own options only (the project's are the project's)."""
         root = Path(node.entry).parent
         return self.dotfile_text(
-            root.name, node.version, str(root), node.configs, node.options,
+            root.name, node.version, str(root),
+            configs if configs is not None else node.configs, node.options,
         )
 
     def read_interface(self, name: str, node: PackageNode) -> Interface:

@@ -1,8 +1,9 @@
 """CMake packages: configured with `cmake -G Ninja`, built by the package's own ninja.
 
-CMake evaluates the usage requirements itself: `gnb_export.cmake` is injected into the
-configure and writes them as plain data that `read_interface` turns into GN configs. That is
-what keeps PRIVATE properties private and makes the interface follow the package's options.
+CMake evaluates the usage requirements itself: `gnb_cps.cmake` is injected into the
+configure and writes them as the package's `.cps` document, which `read_interface` reads
+back. That is what keeps PRIVATE properties private and makes the interface follow the
+package's options.
 """
 
 import os
@@ -10,12 +11,12 @@ from pathlib import Path
 
 from ... import GnbError, backends, utils
 from ...plan.nodes import PackageNode
+from .. import cps
 from ..external import ExternalBackend
-from ..interface import Interface, TargetInterface, safe_name
+from ..interface import Interface
 
-EXPORT_MODULE = Path(__file__).resolve().parent / "gnb_export.cmake"
+CPS_MODULE = Path(__file__).resolve().parent / "gnb_cps.cmake"
 NO_SYSROOT_DIR = "gnb-no-sysroot"  # an empty directory standing in for a missing sysroot
-DATA_DIR = "gnb"  # below the build directory: where the module writes the interface data
 
 
 def cmake_value(value: object) -> str:
@@ -34,15 +35,25 @@ class CMakeBackend(ExternalBackend):
     def extra_state(self, node: PackageNode) -> dict:
         return {"options": sorted(node.options)}
 
-    def flags(self, node: PackageNode, language_key: str) -> str:
-        return " ".join(self.compile_flags(node, language_key))
+    def flags(
+        self, node: PackageNode, language_key: str, configs: dict | None = None
+    ) -> str:
+        return " ".join(self.compile_flags(node, language_key, configs))
 
-    def run_configure(self, name: str, node: PackageNode, previous: dict) -> None:
+    def run_configure(
+        self, name: str, node: PackageNode, previous: dict, configs: dict | None = None
+    ) -> None:
         source = Path(node.entry).parent
         toolchain, launcher = self.toolchain, self.launcher
         command = [
             backends.require_tool("cmake"), "-G", "Ninja", "-S", str(source), "-B", node.out,
-            f"-DCMAKE_PROJECT_INCLUDE={EXPORT_MODULE}",
+            f"-DCMAKE_PROJECT_INCLUDE={CPS_MODULE}",
+            # what the injection writes and where; the CPS directory is the one
+            # `find_package` searches (`<prefix>/<name>/cps/`) and `cps.read_cps` reads
+            f"-DGNB_CPS_DIR={self.package_dir(name) / cps.CPS_SUBDIR}",
+            f"-DGNB_PACKAGE_NAME={name}",
+            f"-DGNB_PACKAGE_VERSION={node.version}",
+            f"-DGNB_EXPORT_LIBS={cmake_value(self.declared_libs(node))}",
         ]
         # an option dropped from the plan keeps its old value in the CMake cache unless unset
         dropped = sorted(set(previous.get("options", [])) - set(node.options))
@@ -70,8 +81,10 @@ class CMakeBackend(ExternalBackend):
                 for lang in ("C", "CXX", "ASM"):
                     command.append(f"-DCMAKE_{lang}_COMPILER_TARGET={target.triple}")
         for lang, key in (("C", "cflags_c"), ("CXX", "cflags_cc"), ("ASM", "asmflags")):
-            command.append(f"-DCMAKE_{lang}_FLAGS={self.flags(node, key)}")
-        ldflags = " ".join(node.configs.get("ldflags", []))
+            command.append(f"-DCMAKE_{lang}_FLAGS={self.flags(node, key, configs)}")
+        ldflags = " ".join(
+            (configs if configs is not None else node.configs).get("ldflags", [])
+        )
         for kind in ("EXE", "SHARED", "MODULE"):
             command.append(f"-DCMAKE_{kind}_LINKER_FLAGS={ldflags}")
         command += [f"-D{key}={cmake_value(value)}" for key, value in node.options.items()]
@@ -97,72 +110,21 @@ class CMakeBackend(ExternalBackend):
         ]
 
     def environment(self) -> dict:
-        """The configure's environment; a cross build sees only the sysroot's pkg-config files."""
+        """The configure's environment; a cross build sees only the pkg-config files that
+        exist in the sysroot (a bare-metal sysroot has none: an empty search finds nothing,
+        which is right for the wrong machine's libraries)."""
         env = dict(os.environ)
         if self.plan.profile.cross:
             env.pop("PKG_CONFIG_PATH", None)
             env["PKG_CONFIG_LIBDIR"] = os.pathsep.join(self.pkg_config_libdirs())
-            sysroot = self.sysroot
-            if sysroot:
-                env["PKG_CONFIG_SYSROOT_DIR"] = sysroot
-            else:
-                env.pop("PKG_CONFIG_SYSROOT_DIR", None)
         return env
 
     def read_interface(self, name: str, node: PackageNode) -> Interface:
-        data = Path(node.out) / DATA_DIR
-        names_file = data / "targets.txt"
-        if not names_file.is_file():
-            raise GnbError(f"package {name!r}: cmake wrote no interface data in {data}")
-        records = {
-            safe_name(listed): _read_records(data / f"{listed}.txt")
-            for listed in names_file.read_text(encoding="utf-8").split()
-        }
-        targets = {listed: _target_of(listed, found) for listed, found in records.items()}
-        declared = self.declared_libs(node)
-        exports = [safe_name(target) for target in declared] or [
-            listed for listed, found in records.items() if "default" in found
-        ]
-        if not exports:
+        path = self.package_dir(name) / cps.CPS_SUBDIR / f"{name}.cps"
+        if not path.is_file():
             raise GnbError(
-                f"package {name!r}: the CMake project has no static or header-only library "
-                "that is built by default; list the ones to export in exports.libs"
+                f"package {name!r}: {path} does not exist; run `gnb config` to write it"
             )
-        missing = [target for target in exports if target not in targets]
-        if missing:
-            raise GnbError(
-                f"package {name!r}: exports libs {', '.join(missing)} are not library targets "
-                f"of the CMake project (it has {', '.join(sorted(targets)) or 'none'})"
-            )
-        return Interface(targets, exports)
+        return cps.read_cps(path, f"package {name!r}")
 
 
-def _read_records(path: Path) -> dict[str, list[str]]:
-    """One target's `key<TAB>value` records, as written by gnb_export.cmake."""
-    records: dict[str, list[str]] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        key, _, value = line.partition("\t")
-        if key and value:
-            records.setdefault(key, []).append(value)
-    return records
-
-
-def _target_of(name: str, records: dict[str, list[str]]) -> TargetInterface:
-    """The interface of one CMake target; `name` is already a GN-safe target name."""
-    includes = records.get("include", [])
-    # a directory that is already an include directory needs no -isystem copy
-    system_only = [d for d in records.get("system_include", []) if d not in includes]
-    return TargetInterface(
-        name=name,
-        artifact=(records.get("artifact") or [""])[0],
-        include_dirs=records.get("include", []),
-        defines=records.get("define", []),
-        cflags=[
-            *(flag for item in system_only for flag in ("-isystem", item)),
-            *records.get("option", []),
-        ],
-        ldflags=records.get("link_option", []),
-        lib_dirs=records.get("link_dir", []),
-        libs=records.get("syslib", []),
-        link_deps=[safe_name(dep) for dep in records.get("link", [])],
-    )

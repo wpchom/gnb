@@ -41,10 +41,13 @@ class ExternalBackend(BuildBackend):
         return self.plan.profile.toolchain
 
     @abstractmethod
-    def run_configure(self, name: str, node: PackageNode, previous: dict) -> None:
+    def run_configure(
+        self, name: str, node: PackageNode, previous: dict, configs: dict | None = None
+    ) -> None:
         """Run the build system's configure step into `node.out`.
 
-        `previous` is the state recorded by the last configure (see `extra_state`)."""
+        `previous` is the state recorded by the last configure (see `extra_state`);
+        `configs` is the merged compile table the configure loop computed."""
         raise NotImplementedError
 
     @abstractmethod
@@ -61,15 +64,35 @@ class ExternalBackend(BuildBackend):
         return chain.sysroot or toolchain.compiler_sysroot(chain.executable("cc"))
 
     def pkg_config_libdirs(self) -> list[str]:
-        """Where a cross build may look for pkg-config files: the sysroot's, never the host's
-        (they describe the wrong machine, and a library found there links for the wrong cpu)."""
+        """The pkg-config directories that exist in the sysroot (bare-metal sysroots have
+        none: an empty list is normal, not an error). The host's are never listed: they
+        describe the wrong machine, and a library found there links for the wrong cpu."""
         sysroot = self.sysroot
-        return [f"{sysroot}/usr/lib/pkgconfig", f"{sysroot}/usr/share/pkgconfig"] if sysroot else []
+        if not sysroot:
+            return []
+        triple = self.plan.profile.target.triple
+        candidates = [
+            "usr/lib/pkgconfig",
+            "usr/share/pkgconfig",
+            f"usr/lib/{triple}/pkgconfig" if triple else "",
+            "lib/pkgconfig",
+        ]
+        return [
+            f"{sysroot}/{part}"
+            for part in candidates
+            if part and Path(f"{sysroot}/{part}").is_dir()
+        ]
+
 
     @staticmethod
-    def compile_flags(node: PackageNode, language_key: str) -> list[str]:
-        """The profile's compile flags for one language: cflags, the language's own, -D, -I."""
-        configs = node.configs
+    def compile_flags(
+        node: PackageNode, language_key: str, configs: dict | None = None
+    ) -> list[str]:
+        """The compile flags for one language: cflags, the language's own, -D, -I.
+
+        `configs` is the merged table the configure loop computed (a dependency's flags
+        first); without it the package's own."""
+        configs = configs if configs is not None else node.configs
         parts = [*configs.get("cflags", []), *configs.get(language_key, [])]
         parts += [f"-D{define}" for define in configs.get("defines", [])]
         parts += [f"-I{path}" for path in configs.get("include_dirs", [])]
@@ -86,7 +109,9 @@ class ExternalBackend(BuildBackend):
             "target": list(astuple(self.plan.profile.target)),
         }
 
-    def configure(self, name: str, node: PackageNode) -> None:
+    def configure(self, name: str, node: PackageNode, configs: dict | None = None) -> None:
+        """Prepare the package's build directory; `configs` is the merged table the configure
+        loop computed (see `OutputDir._compile_configs`)."""
         if not Path(node.entry).is_file():
             raise GnbError(f"package {name!r}: {node.entry} not found")
         build = Path(node.out)
@@ -104,7 +129,7 @@ class ExternalBackend(BuildBackend):
             previous = {}
         build.mkdir(parents=True, exist_ok=True)
         self._interfaces.pop(name, None)
-        self.run_configure(name, node, previous)
+        self.run_configure(name, node, previous, configs)
         utils.atomic_write(state_file, json.dumps({**wanted, **self.extra_state(node)}) + "\n")
 
     def extra_state(self, node: PackageNode) -> dict:
