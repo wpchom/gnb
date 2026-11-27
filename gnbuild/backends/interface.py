@@ -116,34 +116,6 @@ def built_files(interface: Interface, build_dir: Path) -> list[str]:
     return found
 
 
-def target_table(interface: Interface) -> list[dict]:
-    """Every target of the closure as plain data, for the GN templates (they read them as
-    `gnb_packages_info.packages[*].targets` in `pkginfo.json`).
-
-    The names are the ones a consumer writes (`gnb_package`), and every field is a GN-readable
-    value: strings, bools, ints and lists of those.
-    """
-    exported = set(interface.exports)
-    return [
-        {
-            "name": target.name,
-            "artifact": target.artifact,
-            "exported": target.name in exported,
-            "include_dirs": target.include_dirs,
-            "defines": target.defines,
-            "cflags": target.cflags,
-            "ldflags": target.ldflags,
-            "lib_dirs": target.lib_dirs,
-            "frameworks": target.frameworks,
-            "weak_frameworks": target.weak_frameworks,
-            "framework_dirs": target.framework_dirs,
-            "libs": target.libs,
-            "link_deps": target.link_deps,
-        }
-        for target in interface.closure()
-    ]
-
-
 def _check_names(closure: list[TargetInterface], where: str) -> None:
     """GN target names must be usable and not clash with what gnb generates.
 
@@ -174,14 +146,17 @@ def _path_literal(artifact: str, out_dir: Path) -> str:
 
 
 def _target_lines(
-    interface: Interface, closure: list[TargetInterface], out_dir: Path, action: str | None
+    interface: Interface, closure: list[TargetInterface], out_dir: Path, action: str | None,
+    packages: list[str],
 ) -> list[str]:
     """A config and a group per target, and `default`; the groups wait for `action`.
 
     The config holds only what the target asks of its own consumers; the targets it links are
     its group's `public_deps`, so naming `a` links `b` and also gets `b`'s requirements — what
     a CMake `PUBLIC` link means. Neither the target's own file nor a dependency's is written
-    twice: one config, one file, one `libs` entry.
+    twice: one config, one file, one `libs` entry. `packages` (the package's dependencies in
+    the plan) join `public_deps` as `default` of each one's registration, so a consumer of
+    the package waits for the packages it was built against and links their libraries.
     """
     lines: list[str] = []
     for target in closure:
@@ -195,8 +170,9 @@ def _target_lines(
                 lines.append(f"  {key} = {gntext.literal(values)}")
         lines += ["}", ""]
         lines.append(f'group("{target.name}") {{')
-        lines.append(f'  public_configs = [ ":{target.name}{PUBLIC_SUFFIX}" ]')
+        lines.append(f"  public_configs = [ \":{target.name}{PUBLIC_SUFFIX}\" ]")
         deps = [f'":{dep}"' for dep in target.link_deps]
+        deps += [f'"{gnb_package(dep)}"' for dep in packages]
         if action:
             deps.append(f'":{action}"')
         if deps:
@@ -208,8 +184,14 @@ def _target_lines(
     ]
 
 
+def gnb_package(name: str) -> str:
+    """The GN label of another package's registration: its `default` group."""
+    return f"${{gnb_output_dir}}/packages/{name}:{DEFAULT_TARGET}"
+
+
 def render(
     package: str, interface: Interface, out_dir: Path, where: str, build: BuildFiles | None = None,
+    packages: list[str] | None = None,
 ) -> str:
     """The registration `BUILD.gn` of a package: configs, a group per target, and `default`.
 
@@ -252,5 +234,9 @@ def render(
             "}",
             "",
         ]
-    lines += _target_lines(interface, closure, out_dir, action if built else None)
+    lines += _target_lines(
+        interface, closure, out_dir, action if built else None, packages or [],
+    )
     return "\n".join(lines)
+
+

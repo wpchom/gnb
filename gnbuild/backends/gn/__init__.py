@@ -1,4 +1,4 @@
-"""GN: the project's own build, and the packages that come with a `BUILD.gn`.
+"""GN: the packages that come with a `BUILD.gn`, and the project itself.
 
 A GN package is configured like every other package: `gn gen` runs in
 `<out>/packages/<name>/build`, rooted at the package's own directory, and `gn desc` reports
@@ -7,14 +7,16 @@ by the same `interface.render` as a CMake or meson one — a package can name no
 project, and one package reaching another goes through gnb's registration rather than GN's
 own graph.
 
-This backend also owns the project side: the output directory's `.gn` file and its `gn gen`.
+The project is the last package of the plan (synthesized by the solver): the same `gn gen`
+builds the output directory itself, its dotfile written beside `build.json` as `package.gn`,
+and nothing registers it with GN — it is what GN builds.
 """
 
 import json
 import sys
 from pathlib import Path
 
-from ... import GnbError, backends, log, utils
+from ... import GnbError, backends, utils
 from ...plan.nodes import PackageNode
 from .. import gntext
 from ..external import ExternalBackend
@@ -41,17 +43,22 @@ class GNBackend(ExternalBackend):
 
     # ---- one package
 
-    def run_configure(
+    def _run_configure(
         self, name: str, node: PackageNode, previous: dict, configs: dict | None = None
     ) -> None:
         root = Path(node.entry).parent
-        dotfile = self.package_dir(name) / PACKAGE_DOTFILE
+        # a project package builds in the output directory: its dotfile sits beside
+        # `build.json`, not in <out>/packages/<name>
+        dotfile = (
+            Path(node.out) / PACKAGE_DOTFILE if node.is_project
+            else self.package_dir(name) / PACKAGE_DOTFILE
+        )
+        dotfile.parent.mkdir(parents=True, exist_ok=True)
         merged = configs if configs is not None else node.configs
         utils.atomic_write(dotfile, self.package_dotfile_text(node, merged))
         self._gn(
             ["gen", str(node.out), "--ide=json"], root, dotfile, f"package {name!r}: gn gen",
         )
-
 
     def dotfile_text(
         self, name: str, version: str, root: str, configs: dict, options: dict
@@ -100,7 +107,7 @@ class GNBackend(ExternalBackend):
             configs if configs is not None else node.configs, node.options,
         )
 
-    def read_interface(self, name: str, node: PackageNode) -> Interface:
+    def _introspect_targets(self, name: str, node: PackageNode) -> Interface:
         root = Path(node.entry).parent
         listing = Path(node.out) / GN_IDE_JSON
         if not listing.is_file():
@@ -118,6 +125,10 @@ class GNBackend(ExternalBackend):
             )
             for label, found in sorted(described.items())
         }
+        if node.is_project:
+            # the project registers nothing and exports nothing: `introspect` is only asked
+            # for the files its own ninja builds (`ExternalBackend.build`)
+            return Interface(targets, [])
         declared = self.declared_libs(node)
         exports = [safe_name(item) for item in declared] or [safe_name(name)]
         missing = [target for target in exports if target not in targets]
@@ -190,7 +201,12 @@ class GNBackend(ExternalBackend):
         """One config's fields; `gn desc` is asked once per config of a package."""
         key = (node.out, label)
         if key not in self._configs:
-            dotfile = self.package_dir(Path(node.out).parent.name) / PACKAGE_DOTFILE
+            # a project package builds in the output directory: its dotfile is the one
+            # `configure` wrote there, not <out>/packages/<name>/package.gn
+            dotfile = (
+                Path(node.out) / PACKAGE_DOTFILE if node.is_project
+                else self.package_dir(Path(node.out).parent.name) / PACKAGE_DOTFILE
+            )
             text = self._gn(
                 ["desc", "--format=json", node.out, label], root, dotfile,
                 f"package {root.name}: gn desc {label}",
@@ -224,17 +240,13 @@ class GNBackend(ExternalBackend):
     def refresh(self, name: str, node: PackageNode) -> None:
         """Let the package's ninja rerun `gn gen` when a `BUILD.gn` or the `.gn` changed, then
         forget the answers `gn desc` gave about it."""
-        self._interfaces.pop(name, None)
+        self._cps.pop(name, None)
         self._configs = {key: value for key, value in self._configs.items() if key[0] != node.out}
         if (Path(node.out) / "build.ninja").is_file():
             ninja = backends.require_tool("ninja")
             utils.run_command([ninja, "-C", node.out, "build.ninja"], name)
 
-    # ---- the project side
-
-    @property
-    def dotfile(self) -> Path:
-        return self.out_dir / ".gn"
+    # ---- the project side (the synthesized project package uses the package methods)
 
     def check_script_files(self) -> None:
         """Every script a recipe lists must exist; GN would fail later without the package."""
@@ -242,20 +254,3 @@ class GNBackend(ExternalBackend):
             for item in node.scripts:
                 if not Path(item).is_file():
                     raise GnbError(f"package {name!r}: script not found: {item}")
-
-    def generate(self) -> None:
-        """Write the project's `.gn` and run `gn gen` for the output directory."""
-        root = Path(self.plan.project.root)
-        if not (root / "BUILD.gn").is_file():
-            raise GnbError(f"no BUILD.gn in {root}; the project is built by GN")
-        plan = self.plan
-        self.check_script_files()
-        utils.atomic_write(
-            self.dotfile,
-            self.dotfile_text(
-                plan.project.name, plan.project.version, plan.project.root,
-                plan.project.configs, plan.project.options,
-            ),
-        )
-        with log.progress("generating build files (gn)"):
-            self._gn(["gen", str(self.out_dir)], root, self.dotfile, "gn gen")

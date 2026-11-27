@@ -164,10 +164,13 @@ class Plan:
         log.debug(f"project {root}, profile {selected.name}, cache {cache.root}")
         if directories is None:
             directories = repos.existing_dirs(project.repos, root)
-        packages, order = Solver(project, selected, out, cache, directories, previous).solve()
+        packages, order = Solver(
+            project, selected, out, cache, directories, previous,
+            extra_configs, extra_options,
+        ).solve()
         toolchain, toolchain_file = _resolve_toolchain(selected, packages, root)
         inputs = {config_file, selected.path.resolve()}
-        inputs.update(Path(node.recipe) for node in packages.values())
+        inputs.update(Path(node.recipe) for node in packages.values() if node.recipe)
         if toolchain_file is not None:
             inputs.add(toolchain_file)
         stamps = {str(path): _digest_of(path) for path in sorted(inputs)}
@@ -212,7 +215,10 @@ class Plan:
             configs=self.project.config_overrides, options=self.project.option_overrides,
             cache=cache, directories=Plan.fetch_repos(root, cache, self.download),
             settings=self.download,
-            previous={name: node.version for name, node in self.packages.items()},
+            previous={
+                name: node.version for name, node in self.packages.items()
+                if not node.is_project
+            },
         )
 
     def check_inputs(self) -> None:
@@ -281,10 +287,13 @@ class Plan:
             raise GnbError(f"configuration is not JSON-compatible: {error}") from error
 
     def fetch_sources(self) -> None:
-        """Make every package source available in the cache, dependencies first."""
+        """Make every package source available in the cache, dependencies first; the
+        synthesized project node has no url, so nothing fetches it."""
         cache = Cache(self.cache)
         for name in self.order:
             node = self.packages[name]
+            if not node.url:
+                continue
             path = sources.fetch(
                 name, node.version, node.url, node.hash, cache, Path(node.recipe).parent,
                 self.download,

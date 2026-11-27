@@ -1,9 +1,10 @@
 """The output directory: configuring, refreshing, building and cleaning every backend.
 
-    <out>/.gn                      GN's dotfile (written by `configure`)
+    <out>/package.gn               the project's own GN dotfile (written by `configure`)
     <out>/build.json               the plan (`gnb build`/`gnb config` replan from it)
     <out>/toolchain.json           the profile's toolchain (read in templates/BUILD.gn)
-    <out>/pkginfo.json             the plan, its scripts and targets (GN: `gnb_packages_info`)
+    <out>/templates.json          the packages' scripts and source directories
+                                 (GN reads it as `gnb_packages_info`)
     <out>/packages/<name>/BUILD.gn registration of one package with the GN build
     <out>/packages/<name>/cps/<name>.cps the package's interface, a standard CPS document
     <out>/packages/<name>/build/   the package's own build directory
@@ -18,7 +19,7 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
-from .. import GnbError, backends, log, utils
+from .. import GnbError, log, utils
 from ..backends import cps
 from ..plan import Plan
 from ..plan.nodes import PackageNode
@@ -36,24 +37,23 @@ BACKENDS = {
 }
 
 
-# The two files GN reads, and the only things it knows about the plan: the profile's toolchain
-# (`<out>/toolchain.json`, never changes once configured) and what the plan says about the
-# packages, their scripts and their targets (`<out>/pkginfo.json`, written again once the
-# packages are configured). `BUILDCONFIG.gn` reads both, once each; `build.json` stays the
-# record `gnb build`/`gnb config` replan from, and GN never reads it.
+# The two files GN reads, and the only things it knows about the plan: the profile's
+# toolchain (`<out>/toolchain.json`, never changes once configured) and the packages'
+# scripts and source directories (`<out>/templates.json`, both from the plan alone).
+# `BUILDCONFIG.gn` reads the latter, once; `templates/BUILD.gn` reads the toolchain.
+# `build.json` stays the record `gnb build`/`gnb config` replan from, and GN never reads it.
 TOOLCHAIN_FILE = Path("toolchain.json")
-INFO_FILE = Path("pkginfo.json")
+TEMPLATES_FILE = Path("templates.json")
 # the backends whose `.cps` Python writes after configure; cmake's is written by the
 # script gnb injects into its configure, so Python must not write it again
-CPS_IN_PYTHON = ("gn", "prebuilt")
+CPS_IN_PYTHON = ("gn", "prebuilt", "meson")
 
 
 def _gn_value(value: object) -> object:
-    """A value as GN's `read_file` takes it: a float, and an integer beyond its 32 bits, become
-    their text. GN fails the whole file on either, not on the offending value alone, so there is
-    nothing to fall back on; a template that needs the number back parses the text.
-
-    Only option values reach here: they are the one field a recipe writes freely."""
+    """A value as GN's `read_file` takes it: a float, and an integer beyond its 32 bits,
+    become their text. GN fails the whole file on either, not on the offending value
+    alone, so there is nothing to fall back on; a template that needs the number back
+    parses the text."""
     if isinstance(value, list):
         return [_gn_value(item) for item in value]
     if isinstance(value, bool) or isinstance(value, str):
@@ -63,7 +63,6 @@ def _gn_value(value: object) -> object:
     if isinstance(value, float):
         return str(value)
     return value
-
 
 def _uses_tools(method):
     """Run an `OutputDir` method with its binary packages on PATH."""
@@ -85,59 +84,37 @@ class OutputDir:
     def gn(self) -> GNBackend:
         return self.backends["gn"]
 
-    def gn_info(self, targets: dict[str, list[dict]]) -> dict:
-        """`<out>/pkginfo.json`: the scripts the packages ship (dependency order)
-        and, per package, what the plan knows about it (name, kind, version and license,
-        dependencies, entry, where it came from, its source, recipe, build and gen directories,
-        configs and options) and its targets (`targets`: package -> `interface.target_table`,
-        from `configure`); the project, profile and target are the tables around them.
-
-        GN reads all of it with one `read_file` (see `BUILDCONFIG.gn`), so the shape is lists
-        and scopes only: GN rejects JSON keys that are not identifiers (`arm-none-eabi-gcc`),
-        and its reader takes neither a float nor an integer beyond 32 bits (`_gn_value` says
-        those as text).
-        """
-        profile = self.plan.profile
-        packages = []
-        for name in self.plan.order:
-            node = self.plan.packages[name]
-            packages.append({
-                "name": name,
-                "kind": node.kind,
-                "version": node.version,
-                "license": node.license,
-                "deps": node.deps,
-                "entry": node.entry,
-                "url": node.url,
-                "hash": node.hash,
-                "srcdir": node.root,
-                "pkgdir": str(Path(node.recipe).parent),
-                "out": node.out,
-                "gen_dir": str(Path(node.out).parent / "gen"),
-                "configs": {
-                    key: [_gn_value(item) for item in values]
-                    for key, values in node.configs.items()
-                },
-                # a list of pairs, not a table: option keys are arbitrary (`LV_BUILD_CONF_PATH`),
-                # and GN refuses a JSON scope key that is not an identifier
-                "options": [[key, _gn_value(value)] for key, value in node.options.items()],
-                "targets": targets.get(name, []),
-            })
-        scripts = [
-            item for name in self.plan.order for item in self.plan.packages[name].scripts
-        ]
+    def templates_info(self) -> dict:
+        """`<out>/templates.json`: the scripts the packages ship (dependency order) and
+        per package its source directory and its recipe directory — the `pkgdir` is what
+        a recipe's own `.gni` templates need (`lvgl_image.gni` finds its wrapper script
+        beside the recipe), the `srcdir` what `gnb_action` runs a script against."""
         return {
-            "project": {
-                "name": self.plan.project.name,
-                "version": self.plan.project.version,
-                "root": self.plan.project.root,
-            },
-            "profile": {"name": profile.name, "path": profile.path},
-            # what is built for, as GN's own `target_os`/`target_cpu` see it
-            "target": asdict(profile.target),
-            "scripts": scripts,
-            "packages": packages,
+            "scripts": [
+                item for name in self.plan.order for item in self.plan.packages[name].scripts
+            ],
+            "packages": [
+                {
+                    "name": name,
+                    "srcdir": node.root,
+                    "pkgdir": str(Path(node.recipe).parent),
+                    # a list of pairs, not a table: option keys are arbitrary
+                    # (`LV_BUILD_CONF_PATH`), and GN refuses a JSON scope key that
+                    # is not an identifier
+                    "options": [
+                        # GN's reader takes neither a float nor an integer beyond
+                        # 32 bits, so anything not an int that fits is written as text
+                        [key, _gn_value(value)] for key, value in node.options.items()
+                    ],
+                }
+                for name in self.plan.order
+                for node in (self.plan.packages[name],)
+            ],
         }
+
+    def _cps_path(self, name: str, node: PackageNode) -> Path:
+        """Where the `.cps` of a package lives, whichever backend wrote it."""
+        return self.backend(name, node).package_dir(name) / CPS_SUBDIR / f"{name}.cps"
 
     def backend(self, name: str, node: PackageNode) -> BuildBackend:
         if node.backend() is None:
@@ -148,7 +125,8 @@ class OutputDir:
         return self.backends[node.backend()]
 
     def packages(self) -> Iterator[tuple[str, PackageNode, BuildBackend]]:
-        """(name, node, backend) for every package that is built, dependencies first."""
+        """(name, node, backend) for every package that is built, dependencies first; the
+        project itself is the last one (see `Solver._project_node`), built by GN."""
         for name in self.plan.order:
             node = self.plan.packages[name]
             if node.kind != "binary":
@@ -239,19 +217,23 @@ class OutputDir:
             visit(dep)
         return order
 
-    def _cps_path(self, name: str, node: PackageNode) -> Path:
-        """Where the `.cps` of a package lives, whichever backend wrote it."""
-        return self.backend(name, node).package_dir(name) / CPS_SUBDIR / f"{name}.cps"
-
     def _register(self, name: str, node: PackageNode, backend: BuildBackend) -> bool:
         """Write the package's `BUILD.gn` if it changed; True when it did."""
         path = backend.package_dir(name) / "BUILD.gn"
-        text = backend.registration(name, node)
+        text = backend.render_registration(name, node)
         if path.is_file() and path.read_text(encoding="utf-8") == text:
             return False
         path.parent.mkdir(parents=True, exist_ok=True)
         utils.atomic_write(path, text)
         return True
+
+    def _write_cps(self, name: str, node: PackageNode, backend: BuildBackend) -> None:
+        """The `.cps` of a package Python writes after configure (cmake's configure writes
+        its own); the registration and every consumer read the same file."""
+        cps.write_cps(
+            name, node.version, backend.introspect(name, node),
+            backend.package_dir(name), f"package {name!r}",
+        )
 
     def toolchain_info(self) -> dict:
         """`<out>/toolchain.json`: the profile's toolchain as GN's `gnb_toolchain` takes
@@ -260,53 +242,46 @@ class OutputDir:
         chain.pop("name")
         return chain
 
-    def write_info(self, targets: dict[str, list[dict]] | None = None) -> None:
-        """Write the two files the GN templates ask for: `<out>/toolchain.json` (from the
-        plan alone) and `<out>/pkginfo.json` (`targets`: package ->
-        `interface.target_table`; empty until the packages are configured).
+    def write_toolchain(self) -> None:
+        """Write `<out>/toolchain.json`; it depends on the plan alone, so it is written
+        as soon as the plan is."""
+        self._write_json(TOOLCHAIN_FILE, self.toolchain_info())
 
-        Both are written as soon as the plan is, so a `gnb config --skip`, or a package that
-        fails to configure, still leaves GN a complete picture of the plan.
-        """
-        for relative, value in (
-            (TOOLCHAIN_FILE, self.toolchain_info()),
-            (INFO_FILE, self.gn_info(targets or {})),
-        ):
-            path = self.gn.out_dir / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            utils.atomic_write(
-                path, json.dumps(value, indent=2, ensure_ascii=False) + "\n"
-            )
+    def write_templates(self) -> None:
+        """Write `<out>/templates.json`; it depends on the plan alone, so it is written
+        as soon as the plan is — a `gnb config --skip`, or a package that fails to
+        configure, still leaves GN a complete picture of the plan."""
+        self._write_json(TEMPLATES_FILE, self.templates_info())
+
+    def _write_json(self, relative: Path, value: dict) -> None:
+        path = self.gn.out_dir / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        utils.atomic_write(
+            path, json.dumps(value, indent=2, ensure_ascii=False) + "\n"
+        )
 
     @_uses_tools
     def configure(self) -> None:
         """Configure every package with its dependencies' flags merged in, register it with
-        GN, write its `.cps`, then write `.gn` and run `gn gen`.
+        GN and write its `.cps`; the project itself is the last package, its `gn gen` like
+        any GN package's.
 
-        Both files GN reads are written before the packages — a package's own `gn gen` imports
-        `BUILDCONFIG.gn` and so needs the toolchain and the scripts — and the packages file is
-        written again afterwards, with the targets that only configuring a package reveals.
-
-        shortcut: it records what the packages were at this `gnb config`; a package that only
-        starts exporting a library later needs `gnb config` again.
+        Both files GN reads were written with the plan, before the sources were fetched —
+        a package's own `gn gen` imports `BUILDCONFIG.gn` and so needs the toolchain and
+        the scripts.
         """
+
         toolchain.check_target(self.plan.profile, self.gn.out_dir)
         utils.ensure_ignored_dir(self.gn.out_dir)
-        self.write_info()
-        targets: dict[str, list[dict]] = {}
         for name, node, backend in self.packages():
             with log.progress(f"configuring {name} ({backend.name})"):
                 configs = self._compile_configs(name, node)
                 backend.configure(name, node, configs)
-                self._register(name, node, backend)
-                targets[name] = backend.targets(name, node)
+                if node.is_project:
+                    continue
                 if backend.name in CPS_IN_PYTHON:
-                    cps.write_cps(
-                        name, node.version, backend.interface_of(name, node),
-                        backend.package_dir(name), f"package {name!r}",
-                    )
-        self.write_info(targets)
-        self.gn.generate()
+                    self._write_cps(name, node, backend)
+                self._register(name, node, backend)
 
     def check_configured(self) -> None:
         if not (self.gn.out_dir / "build.ninja").is_file():
@@ -318,34 +293,26 @@ class OutputDir:
         """Bring the package's registration up to date with its build system's own inputs,
         then build it ahead of the project (backends without a build of their own do nothing)."""
         backend.refresh(name, node)
-        self._register(name, node, backend)
+        if not node.is_project:
+            self._register(name, node, backend)
         backend.build(name, node, limit)
 
     @_uses_tools
     def build(self, jobs: int | None = None) -> None:
         self.check_configured()
-        ninja = backends.require_tool("ninja")
         started = time.monotonic()
         limit = ["-j", str(jobs)] if jobs else []  # else ninja's own default
         try:
             for name, node, backend in self.packages():
                 with log.progress(f"building {name} ({backend.name})"):
                     self._build_package(name, node, backend, limit)
-            command = [ninja, "-C", str(self.gn.out_dir), *limit]
-            if log.is_verbose():
-                command.append("-v")
-            log.stage("building project (gn)")  # ninja's own output follows, with or without -v
-            utils.run_command(command, "build", stream=True)
         finally:
             log.info(f"{log.tag('build')} {time.monotonic() - started:.1f}s")
 
     @_uses_tools
     def clean(self) -> None:
-        """Remove build products: GN's outputs and every package's own build."""
+        """Remove build products: the project's and every package's own build."""
         self.check_configured()
-        ninja = backends.require_tool("ninja")
         for name, node, backend in self.packages():
             with log.progress(f"cleaning {name} ({backend.name})"):
                 backend.clean(name, node)
-        with log.progress("cleaning project (gn)"):
-            utils.run_command([ninja, "-C", str(self.gn.out_dir), "-t", "clean"], "clean")

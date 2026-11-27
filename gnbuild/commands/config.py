@@ -80,12 +80,15 @@ class ConfigCommand(Command):
             directories=Plan.fetch_repos(args.projectdir, cache, settings), settings=settings,
         )
         path = plan.write()
+        output = OutputDir(plan)
+        # both files GN reads follow from the plan alone, so they are written here,
+        # before the sources are fetched — `--skip` and a failed configure both leave
+        # GN a complete picture of the plan
+        output.write_toolchain()
+        output.write_templates()
         log.result(f"[plan] {path} profile={plan.profile.name} packages={len(plan.packages)}")
-        if args.skip:
-            # both files GN reads follow from the plan alone, so --skip can still write them
-            OutputDir(plan).write_info()
-        else:
+        if not args.skip:
             plan.fetch_sources()
-            OutputDir(plan).configure()
+            output.configure()
         if args.verbose:
             _describe(plan)

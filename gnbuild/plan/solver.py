@@ -82,6 +82,7 @@ class Solver:
     def __init__(
         self, project: Project, profile: Profile, out: Path, cache: Cache,
         directories: list[Path], previous: dict[str, str] | None = None,
+        config_overrides: dict | None = None, option_overrides: dict | None = None,
     ):
         self.project, self.profile, self.cache = project, profile, cache
         self.root, self.out = project.root.resolve(), out.resolve()
@@ -89,9 +90,20 @@ class Solver:
         # package -> version the earlier plan chose, preferred while the constraints allow it
         self.previous = previous or {}
         self.located: dict[str, LocatedRecipe] = {}
+        # the project node's configs/options: the profile's and gnb.toml's with the
+        # overrides on top, expanded the way ProjectNode.from_inputs does
+        values = {"project_dir": str(self.root), "srcdir": str(self.root),
+                  "version": project.version}
+        self.project_configs = utils.expand_variables(
+            {**profile.configs, **project.configs, **(config_overrides or {})}, values
+        )
+        self.project_options = utils.expand_variables(
+            {**profile.options, **project.options, **(option_overrides or {})}, values
+        )
 
     def solve(self) -> tuple[dict[str, PackageNode], list[str]]:
-        """Return the selected packages by name and their dependency-first order."""
+        """Return the selected packages by name and their dependency-first order; the
+        project itself is the last one, synthesized as the source package GN builds."""
         chosen, requests, graph, order = self._search({})
         for name in order:
             log.debug(
@@ -103,7 +115,34 @@ class Solver:
             name: self._node(name, chosen[name], requests[name], graph[name], depths)
             for name in sorted(chosen)
         }
+        order.append(self.project.name)
+        packages[self.project.name] = self._project_node()
         return packages, order
+
+    def _project_node(self) -> PackageNode:
+        """The project as a package: kind "source" with a BUILD.gn entry, built by GN itself
+        into the output directory; no recipe, url or hash, so nothing fetches it."""
+        name = self.project.name
+        if name in self.located or name in self.previous:
+            raise GnbError(
+                f"the project name {name!r} is also a package name; rename one of them"
+            )
+        return PackageNode(
+            recipe="",
+            kind="source",
+            version=self.project.version,
+            url="",
+            hash="",
+            root=str(self.root),
+            out=str(self.out),
+            entry=str(self.root / "BUILD.gn"),
+            exports={},
+            configs=deepcopy(self.project_configs),
+            options=deepcopy(self.project_options),
+            deps=sorted(self.project.deps),
+            scripts=[],
+            license="",
+        )
 
     def _locate_recipe(self, name, entries) -> LocatedRecipe:
         if name not in self.located:

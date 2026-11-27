@@ -103,7 +103,7 @@ class MesonBackend(ExternalBackend):
     ) -> list[str]:
         return [*self.cross_flags(), *self.compile_flags(node, language_key, configs)]
 
-    def run_configure(
+    def _run_configure(
         self, name: str, node: PackageNode, previous: dict, configs: dict | None = None
     ) -> None:
         source = Path(node.entry).parent
@@ -123,7 +123,7 @@ class MesonBackend(ExternalBackend):
         command += [f"-D{key}={meson_value(value)}" for key, value in node.options.items()]
         utils.run_command(command, f"package {name!r}: meson setup", env=self.environment())
 
-    def read_interface(self, name: str, node: PackageNode) -> Interface:
+    def _introspect_targets(self, name: str, node: PackageNode) -> Interface:
         out = utils.run_command(
             [backends.require_tool("meson"), "introspect", "--targets", node.out],
             f"package {name!r}",
@@ -159,5 +159,4 @@ class MesonBackend(ExternalBackend):
                 defines=expanded("defines"), cflags=expanded("cflags"),
                 ldflags=expanded("ldflags"), libs=expanded("system_libs"),
             )
-        result = Interface(targets, libs)
-        return result
+        return Interface(targets, libs)

@@ -5,11 +5,11 @@ entry file (`BUILD.gn`: gn, `CMakeLists.txt`: cmake, `meson.build`: meson); a pr
 `kind = "library"` package names no entry and is rendered from its recipe. Every backend
 answers the same questions, whatever it builds with:
 
-    configure     prepare the package and read its interface (run its build system)
-    registration  the `BUILD.gn` that makes the package a dependency of GN targets
-    refresh       bring that registration up to date after the package's inputs changed
-    build         build the package ahead of the project's own ninja
-    clean         remove what building the package produced
+    introspect     what a consumer needs to know about the package (its interface)
+    registration   the `BUILD.gn` that makes the package a dependency of GN targets
+    refresh        bring that registration up to date after the package's inputs changed
+    build          build the package ahead of the project's own ninja
+    clean          remove what building the package produced
 
 Backends are created per plan by `OutputDir` (see `project.py`), never directly.
 """
@@ -66,22 +66,18 @@ class BuildBackend(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def registration(self, name: str, node: PackageNode) -> str:
+    def render_registration(self, name: str, node: PackageNode) -> str:
         raise NotImplementedError
 
     @abstractmethod
-    def interface_of(self, name: str, node: PackageNode) -> interface.Interface:
-        """What a consumer needs to know about the package (`interface.read_interface`,
+    def introspect(self, name: str, node: PackageNode) -> interface.Interface:
+        """What a consumer needs to know about the package (asked of its build system,
         cached by the backends that build it)."""
         raise NotImplementedError
 
-    def targets(self, name: str, node: PackageNode) -> list[dict]:
-        """Every target of the package as plain data (`interface.target_table`), for the GN
-        templates."""
-        return interface.target_table(self.interface_of(name, node))
-
     def refresh(self, name: str, node: PackageNode) -> None:
-        """Regenerate whatever `registration` reads; the default has nothing to regenerate."""
+        """Regenerate whatever `render_registration` reads; the default has nothing to
+        regenerate."""
 
     def build(self, name: str, node: PackageNode, jobs: list[str]) -> None:
         """Build the package ahead of the GN build, with its output shown live.

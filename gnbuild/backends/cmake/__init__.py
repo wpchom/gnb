@@ -1,7 +1,8 @@
 """CMake packages: configured with `cmake -G Ninja`, built by the package's own ninja.
 
 CMake evaluates the usage requirements itself: `gnb_cps.cmake` is injected into the
-configure and writes them as the package's `.cps` document, which `read_interface` reads
+configure and writes them as the package's `.cps` document, which `_introspect_targets`
+reads back. That is what keeps PRIVATE properties private and makes the interface follow the
 back. That is what keeps PRIVATE properties private and makes the interface follow the
 package's options.
 """
@@ -40,7 +41,7 @@ class CMakeBackend(ExternalBackend):
     ) -> str:
         return " ".join(self.compile_flags(node, language_key, configs))
 
-    def run_configure(
+    def _run_configure(
         self, name: str, node: PackageNode, previous: dict, configs: dict | None = None
     ) -> None:
         source = Path(node.entry).parent
@@ -119,7 +120,7 @@ class CMakeBackend(ExternalBackend):
             env["PKG_CONFIG_LIBDIR"] = os.pathsep.join(self.pkg_config_libdirs())
         return env
 
-    def read_interface(self, name: str, node: PackageNode) -> Interface:
+    def _introspect_targets(self, name: str, node: PackageNode) -> Interface:
         path = self.package_dir(name) / cps.CPS_SUBDIR / f"{name}.cps"
         if not path.is_file():
             raise GnbError(

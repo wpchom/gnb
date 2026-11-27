@@ -16,10 +16,11 @@ from .. import GnbError, backends, log, utils
 from ..plan import Plan
 from ..plan.nodes import PackageNode
 from ..plan.toolchain import Toolchain
-from . import BuildBackend, interface, toolchain
+from . import BuildBackend, cps, interface, toolchain
 
 RUNNER = Path(__file__).resolve().parent / "runner.py"
 STATE_FILE = "gnb-state.json"
+GN_PROJECT_PRODUCTS = ("obj", "build.ninja", "build.ninja.d", "toolchain.ninja")
 
 
 class ExternalBackend(BuildBackend):
@@ -28,12 +29,13 @@ class ExternalBackend(BuildBackend):
     def __init__(self, plan: Plan):
         super().__init__(plan)
         self._interfaces: dict[str, interface.Interface] = {}
+        self._cps: dict[str, interface.Interface] = {}
 
-    def interface_of(self, name: str, node: PackageNode) -> interface.Interface:
-        """`read_interface`, asked of the build system once until `configure`/`refresh`
+    def introspect(self, name: str, node: PackageNode) -> interface.Interface:
+        """`_introspect_targets`, asked of the build system once until `configure`/`refresh`
         may have changed the answer."""
         if name not in self._interfaces:
-            self._interfaces[name] = self.read_interface(name, node)
+            self._interfaces[name] = self._introspect_targets(name, node)
         return self._interfaces[name]
 
     @property
@@ -41,7 +43,7 @@ class ExternalBackend(BuildBackend):
         return self.plan.profile.toolchain
 
     @abstractmethod
-    def run_configure(
+    def _run_configure(
         self, name: str, node: PackageNode, previous: dict, configs: dict | None = None
     ) -> None:
         """Run the build system's configure step into `node.out`.
@@ -51,7 +53,7 @@ class ExternalBackend(BuildBackend):
         raise NotImplementedError
 
     @abstractmethod
-    def read_interface(self, name: str, node: PackageNode) -> interface.Interface:
+    def _introspect_targets(self, name: str, node: PackageNode) -> interface.Interface:
         raise NotImplementedError
 
     @property
@@ -125,27 +127,72 @@ class ExternalBackend(BuildBackend):
         wanted = self.state()
         if previous and {k: previous.get(k) for k in wanted} != wanted:
             log.debug(f"{name}: toolchain changed, starting from an empty build directory")
-            shutil.rmtree(build)
+            if node.is_project:
+                # the project's build directory is the output directory itself, which
+                # also holds the plan files and the packages' own builds: only what the
+                # project's `gn gen` produced is cleared (it writes all of it again)
+                for name_ in GN_PROJECT_PRODUCTS:
+                    product = build / name_
+                    if product.is_dir() and not product.is_symlink():
+                        shutil.rmtree(product)
+                    elif product.exists() or product.is_symlink():
+                        product.unlink()
+            else:
+                shutil.rmtree(build)
             previous = {}
         build.mkdir(parents=True, exist_ok=True)
         self._interfaces.pop(name, None)
-        self.run_configure(name, node, previous, configs)
+        self._cps.pop(name, None)
+        self._run_configure(name, node, previous, configs)
         utils.atomic_write(state_file, json.dumps({**wanted, **self.extra_state(node)}) + "\n")
 
     def extra_state(self, node: PackageNode) -> dict:
         """More state to remember for the next configure (e.g. the option keys that were set)."""
         return {}
 
-    def registration(self, name: str, node: PackageNode) -> str:
+    def render_registration(self, name: str, node: PackageNode) -> str:
+        """The registration `BUILD.gn`, rendered from the `.cps` the configure wrote —
+        the same file every consumer reads, so what GN links is what the interface says.
+        Each package the plan says this one depends on joins every group's `public_deps`,
+        so a consumer links the packages it was built against."""
+        path = self.package_dir(name) / cps.CPS_SUBDIR / f"{name}.cps"
+        if not path.is_file():
+            raise GnbError(
+                f"package {name!r}: {path} does not exist; run `gnb config` to write it"
+            )
+        if name not in self._cps:
+            self._cps[name] = cps.read_cps(path, f"package {name!r}")
         return interface.render(
-            name, self.interface_of(name, node), self.out_dir, f"package {name!r}",
+            name, self._cps[name], self.out_dir, f"package {name!r}",
             (Path(node.out), backends.require_tool("ninja"), RUNNER),
+            packages=self._deps_closure(name, node),
         )
+
+    def _deps_closure(self, name: str, node: PackageNode) -> list[str]:
+        """The package's dependencies in the plan, dependencies of dependencies first, each
+        name once; binary packages have no registration to depend on."""
+        order: list[str] = []
+        seen: set[str] = {name}
+
+        def visit(package: str) -> None:
+            if package in seen:
+                return
+            seen.add(package)
+            target = self.plan.packages[package]
+            for dep in target.deps:
+                visit(dep)
+            if target.kind != "binary":
+                order.append(package)
+
+        for dep in node.deps:
+            visit(dep)
+        return order
 
     def refresh(self, name: str, node: PackageNode) -> None:
         """Let the package's ninja regenerate its own build files (it reruns configure when
         the package's build description changed)."""
         self._interfaces.pop(name, None)
+        self._cps.pop(name, None)
         if (Path(node.out) / "build.ninja").is_file():
             ninja = backends.require_tool("ninja")
             utils.run_command([ninja, "-C", node.out, "build.ninja"], name)
@@ -154,7 +201,15 @@ class ExternalBackend(BuildBackend):
         """Run the package's ninja here rather than inside the GN action: ninja shows the
         output of an action only when it ends, so a long package build would look stuck.
         The action then finds nothing to do (it still records what the build read)."""
-        targets = interface.built_files(self.interface_of(name, node), Path(node.out))
+        if node.is_project:
+            # the project has no exports, so there are no named targets to build: its own
+            # ninja builds everything (`all`)
+            command = [backends.require_tool("ninja"), "-C", node.out, *jobs]
+            if log.is_verbose():
+                command.append("-v")
+            backends.run_ninja(command, name)
+            return
+        targets = interface.built_files(self.introspect(name, node), Path(node.out))
         if not targets:
             return
         command = [backends.require_tool("ninja"), "-C", node.out, *jobs, *targets]

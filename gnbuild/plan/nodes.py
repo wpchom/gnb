@@ -141,6 +141,12 @@ class PackageNode(_Node):
     }
     _string_lists: ClassVar = ("deps", "scripts")
 
+    @property
+    def is_project(self) -> bool:
+        """Whether this is the project itself, synthesized by the solver rather than chosen
+        from a recipe (its `recipe`, `url` and `hash` are empty)."""
+        return not self.recipe
+
     def backend(self) -> str | None:
         """Which backend handles the package: from its kind and entry, never stored."""
         return backend_for(self.kind, self.entry)

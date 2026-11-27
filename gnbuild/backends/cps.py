@@ -97,7 +97,7 @@ def compile_flags_of_document(document: dict, where: str) -> list[str]:
 def _component_of(target: TargetInterface) -> dict:
     """One target as a CPS component; empty fields are left out of the file."""
     component = {"type": _component_type(target.artifact)}
-    if component["type"] != "interface":
+    if target.artifact:
         component["location"] = target.artifact
     if target.include_dirs:
         component["includes"] = list(target.include_dirs)
@@ -116,8 +116,10 @@ def _component_of(target: TargetInterface) -> dict:
 
 
 def _component_type(artifact: str) -> str:
-    """The CPS component type an artifact file is: library kinds by suffix, else
-    an interface (header-only) component."""
+    """The CPS component type an artifact file is: library kinds by suffix, else an
+    interface (header-only) component. An object file (`source_set`) is an interface
+    with a location: it has no library file to link, but what it built is still the
+    component's."""
     suffix = Path(artifact).suffix.lower()
     if suffix in (".a", ".lib"):
         return "archive"
@@ -156,7 +158,7 @@ def _target_of(name: str, component: object, where: str) -> TargetInterface:
         name=name,
         artifact=component.get("location") or "",
         include_dirs=list(component.get("includes") or []),
-        defines=_define_flags(component.get("definitions")),
+        defines=_defines_of(component.get("definitions")),
         cflags=list(component.get("compile_flags") or []),
         ldflags=ldflags,
         lib_dirs=lib_dirs,
@@ -165,19 +167,24 @@ def _target_of(name: str, component: object, where: str) -> TargetInterface:
     )
 
 
-def _define_flags(definitions: object) -> list[str]:
-    """The `NAME`/`NAME=VALUE` compiler flags of CPS `definitions` (any config)."""
+def _defines_of(definitions: object) -> list[str]:
+    """The `NAME`/`NAME=VALUE` names of CPS `definitions` (any config), as GN's `defines`
+    takes them: bare names, never `-D` flags."""
     if not isinstance(definitions, dict):
         return []
-    flags = []
+    names = []
     for config, mapping in definitions.items():
-        if not isinstance(mapping, dict):
-            continue
-        flags += [
-            f"-D{name}" if value is None else f"-D{name}={value}"
-            for name, value in mapping.items()
-        ]
-    return flags
+        if isinstance(mapping, dict):
+            names += [
+                name if value is None else f"{name}={value}"
+                for name, value in mapping.items()
+            ]
+    return names
+
+
+def _define_flags(definitions: object) -> list[str]:
+    """The `-D` compiler flags of CPS `definitions` (any config)."""
+    return [f"-D{name}" for name in _defines_of(definitions)]
 
 
 def _closure_of(document: dict, where: str) -> list[dict]:

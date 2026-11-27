@@ -89,10 +89,11 @@ class PrebuiltBackend(ExternalBackend):
         """Prepare the build directory and generate; `ExternalBackend.configure` needs an
         `entry` a prebuilt package does not have, so the `gn gen` above is all there is."""
         self._interfaces.pop(name, None)
+        self._cps.pop(name, None)
         Path(node.out).mkdir(parents=True, exist_ok=True)
-        self.run_configure(name, node, {}, configs)
+        self._run_configure(name, node, {}, configs)
 
-    def run_configure(
+    def _run_configure(
         self, name: str, node: PackageNode, previous: dict, configs: dict | None = None
     ) -> None:
         """Root a `gn gen` at the package's registration directory, where the recipe's
@@ -115,10 +116,10 @@ class PrebuiltBackend(ExternalBackend):
         )
         self._generated.add(name)
 
-    def registration(self, name: str, node: PackageNode) -> str:
+    def render_registration(self, name: str, node: PackageNode) -> str:
         return self._text(name, node)
 
-    def read_interface(self, name: str, node: PackageNode) -> Interface:
+    def _introspect_targets(self, name: str, node: PackageNode) -> Interface:
         if name not in self._generated:
             raise GnbError(f"package {name!r}: not generated; run `gnb config` again")
         listing = Path(node.out) / GN_IDE_JSON
@@ -158,14 +159,10 @@ class PrebuiltBackend(ExternalBackend):
             )
         return [safe_name(dep.rsplit(":", 1)[-1]) for dep in found.get("deps") or []]
 
-    def targets(self, name: str, node: PackageNode) -> list[dict]:
-        """Empty: what `gnb_packages_info.packages[*].targets` holds for it (the templates that
-        use it name the package's `BUILD.gn` targets directly)."""
-        return []
-
     def refresh(self, name: str, node: PackageNode) -> None:
         """Forget what `gn gen`/`gn desc` answered; the next `gnb config` asks again."""
         self._interfaces.pop(name, None)
+        self._cps.pop(name, None)
         self._generated.discard(name)
         self._gn_backend._configs = {
             key: value for key, value in self._gn_backend._configs.items() if key[0] != node.out

@@ -20,7 +20,7 @@ gnb clean OUT [-v]                        # 别名：c；清除构建产物
 gnb package list|fetch|clean|remove ...   # 别名：p
 ```
 
-各子命令支持 `--help`，顶层支持 `--version`。`config` 先生成并写入计划，再把所有包源码取入缓存（依赖优先，与 `gnb package fetch` 同一代码路径；`-x/--proxy` 缺省取 `$GNB_URL_PROXY`；`-j/--jobs N` 为每个下载的连接数，默认 8），然后配置输出目录。下载使用已安装的第一个 aria2c、curl、wget，都没有则用内置 urllib；`GNB_DOWNLOADER=<名称>` 可强制指定（axel 只能这样用：传输开始后它会无限重试）。每个后端只提供其原生支持的能力：断点续传（所有外部工具）、多连接（aria2c、axel；其余忽略 `-j`）。不做任何重试：下载失败即报错，再次运行命令会续传保留的残片；只有传输停滞才放弃（curl 速率低于 1 KiB/s 持续 30 秒，aria2c 低于 1 KiB/s，wget 30 秒无数据，内置 60 秒无数据），不看总时长；sha256 校验始终由 gnb 自己完成。取包失败时退出码为 2，但已写入的 `build.json` 保留；重跑 `config` 只补取缺失的包。`config --skip` 只生成计划：不取包、不配置后端，但仍写出 `out/toolchain.json` 与 `out/pkginfo.json`（其中 targets 为空）；`config -v` 打印解析后的计划概览。每个命令是 `gnbuild.commands.Command` 的子类（`ConfigCommand`、`BuildCommand`、`CleanCommand`、`PackageCommand`）；`gnbuild.main(argv, commands)` 注册传入的命令实例，带 `subcommands` 的命令即为命令组。
+各子命令支持 `--help`，顶层支持 `--version`。`config` 先生成并写入计划，再把所有包源码取入缓存（依赖优先，与 `gnb package fetch` 同一代码路径；`-x/--proxy` 缺省取 `$GNB_URL_PROXY`；`-j/--jobs N` 为每个下载的连接数，默认 8），然后配置输出目录。下载使用已安装的第一个 aria2c、curl、wget，都没有则用内置 urllib；`GNB_DOWNLOADER=<名称>` 可强制指定（axel 只能这样用：传输开始后它会无限重试）。每个后端只提供其原生支持的能力：断点续传（所有外部工具）、多连接（aria2c、axel；其余忽略 `-j`）。不做任何重试：下载失败即报错，再次运行命令会续传保留的残片；只有传输停滞才放弃（curl 速率低于 1 KiB/s 持续 30 秒，aria2c 低于 1 KiB/s，wget 30 秒无数据，内置 60 秒无数据），不看总时长；sha256 校验始终由 gnb 自己完成。取包失败时退出码为 2，但已写入的 `build.json` 保留；重跑 `config` 只补取缺失的包。`config --skip` 只生成计划：不取包、不配置后端，但仍写出 `out/toolchain.json` 与 `out/templates.json`；`config -v` 打印解析后的计划概览。每个命令是 `gnbuild.commands.Command` 的子类（`ConfigCommand`、`BuildCommand`、`CleanCommand`、`PackageCommand`）；`gnbuild.main(argv, commands)` 注册传入的命令实例，带 `subcommands` 的命令即为命令组。
 
 ## 构建后端
 
@@ -250,7 +250,7 @@ GN 包与预编译库（entry 为 `BUILD.gn`）用普通的 `exports = ["gnlib"]
 
 配方可以列出其脚本的 GN 文件：`scripts = ["${pkgdir}/lvgl_image.gni"]`（写在 `[version.default]` 或具体版本里；路径可用 `${pkgdir}`、`${srcdir}`、`${version}`），每个文件围绕包自己的脚本定义模板。`BUILDCONFIG.gn` 导入静态的 `gnbuild/backends/gn/templates/package.gni`，由它逐个导入这些文件（依赖优先），所以所有 `BUILD.gn` 不用 import 就能调用这些模板；这一步不生成任何文件。模板调用哪个脚本、传什么参数是包自己的事：gnb 不透传也不检查。
 
-模板用 `gnb_action`（来自 `package.gni`）运行包里的脚本：它是 `action`，`package = "lvgl"` 指明包，`script = "scripts/LVGLImage.py"` 相对包源码目录，其余都是 `action` 自己的参数。GN 知道的只有两个文件：`<out>/toolchain.json` 由 `templates/BUILD.gn` 读一次（它是唯一读者），就在那里构建 `gnb_toolchain`；`<out>/pkginfo.json` 由 `BUILDCONFIG.gn` 读一次，变量名 `gnb_packages_info`。分开的好处是工具链（配置完就不再变）不会和配完包之后还要再写一次的文件混在一起；包名如 `arm-none-eabi-gcc` 不是 GN 标识符，所以包是一个列表。其他 GN 文件都不碰这两个文件，开销也不随包数量增长。它是计划的数据形式：`project`（name、version、root）、`profile`（name、path）、`target`（`os`/`cpu`/`triple`）、`scripts` 和 `packages`；工具链在另一个文件里。包里有计划知道的一切——`name`、`kind`、`version`、`license`、`deps`、`entry`、`url`、`hash`、`srcdir`、`pkgdir`、`out`、`gen_dir`（= `<out>/packages/<包名>/gen`，包给自己生成内容的地方）、`configs`、`options`（`[键, 值]` 列表）——以及 `targets`：它的构建目标，每项有 `name`、`artifact`、`exported`、`link_deps` 和消费者拿到的要求（`include_dirs`、`defines`、`cflags`、`ldflags`、`lib_dirs`、`libs`、`frameworks`、`weak_frameworks`、`framework_dirs`）。两处形状由 GN 决定：键是包名或 option 名时用列表而非表（GN 拒绝非标识符的 JSON 键），浮点和超出 32 位的整数写成文本（GN 的 `read_file` 遇到它们会让整份文件不可读）。GN 没有返回值的函数，所以模板不能写成 `x = gnb_package(...)`；工程目标写在 `$target_gen_dir/$target_name` 下（根 `BUILD.gn` 是 `<out>/gen/<target>/`），与 GN 目标一致。
+模板用 `gnb_action`（来自 `package.gni`）运行包里的脚本：它是 `action`，`package = "lvgl"` 指明包，`script = "scripts/LVGLImage.py"` 相对包源码目录，其余都是 `action` 自己的参数。GN 知道的只有两个文件：`<out>/toolchain.json` 由 `templates/BUILD.gn` 读一次（它是唯一读者），就在那里构建 `gnb_toolchain`；`<out>/templates.json` 由 `BUILDCONFIG.gn` 读一次，变量名 `gnb_packages_info`。两者都随计划在配置包之前写好；包名如 `arm-none-eabi-gcc` 不是 GN 标识符，所以包是一个列表。其他 GN 文件都不碰这两个文件，开销也不随包数量增长。它是计划的数据形式：`project`（name、version、root）、`profile`（name、path）、`target`（`os`/`cpu`/`triple`）、`scripts` 和 `packages`；工具链在另一个文件里。包里有计划知道的一切——`name`、`kind`、`version`、`license`、`deps`、`entry`、`url`、`hash`、`srcdir`、`pkgdir`、`out`、`gen_dir`（= `<out>/packages/<包名>/gen`，包给自己生成内容的地方）、`configs`、`options`（`[键, 值]` 列表）——以及 `targets`：它的构建目标，每项有 `name`、`artifact`、`exported`、`link_deps` 和消费者拿到的要求（`include_dirs`、`defines`、`cflags`、`ldflags`、`lib_dirs`、`libs`、`frameworks`、`weak_frameworks`、`framework_dirs`）。两处形状由 GN 决定：键是包名或 option 名时用列表而非表（GN 拒绝非标识符的 JSON 键），浮点和超出 32 位的整数写成文本（GN 的 `read_file` 遇到它们会让整份文件不可读）。GN 没有返回值的函数，所以模板不能写成 `x = gnb_package(...)`；工程目标写在 `$target_gen_dir/$target_name` 下（根 `BUILD.gn` 是 `<out>/gen/<target>/`），与 GN 目标一致。
 
 demo `demos/lvgl_sdl` 的 `lvgl` 配方带两个模板，任何有 lvgl 包的工程都可以照用：`lvgl_image` 和 `lvgl_font`。它们把图片和字体转成 LVGL 的 C 文件并参与编译，与 `lvgl_platform` 用的是同一批文件（`lvgl_image.gni`、`lvgl_font.gni`，以及旁边的包装脚本 `lvgl_image.py`、`lvgl_font.py`、`lvconf.py`）。`lvgl_image` 运行 LVGL 自己的 `scripts/LVGLImage.py`（运行 GN 的 Python 需要 `pypng` 和 `lz4`，真彩 PNG 转索引格式还需要 `pngquant`）；`lvgl_font` 通过 `npx` 运行 `lv_font_conv`（版本固定在 `lvgl_font.py` 里），需要 Node.js。两者都经一个小的包装脚本，因为 GN 用 Python 执行动作的脚本。
 
@@ -322,8 +322,8 @@ executable("app") {
   .gn  args.gn  build.json          # GN dotfile（gnb 写入）、GN 自己的 args.gn、计划
   build.ninja  toolchain.ninja  obj/ ...
   toolchain.json                    # profile 的工具链
-  pkginfo.json                      # GN 模板要的东西：包、各目标、脚本
-                                    #   （gnb config 在配置完所有包之后写）
+  templates.json                    # GN 模板要的东西：包、脚本
+                                    #   （gnb config 随计划一起写）
   packages/<name>/BUILD.gn          # 一个包在 GN 构建中的注册文件
   packages/<name>/package.gn        # GN 包自己那次 gn gen 的 .gn
   packages/<name>/build/            # 包自己的构建目录（gn ninja、cmake、meson）
