@@ -1,8 +1,11 @@
 """meson packages: configured with `meson setup`, built by the package's own ninja.
 
-meson cannot report which of a target's flags are public: `meson introspect` lists the
-flags of every target as a whole, private ones included. What consumers need is therefore
-declared by the recipe next to `libs`, in the `exports` table:
+meson cannot report which of a target's flags are public: `meson introspect` lists
+the flags of every target as a whole, private ones included. What a package asks of
+its consumers is therefore collected from what its build files declare — the
+`declare_dependency` a library's `dependencies:` names is its public interface
+(see `ast_parse`) — with the recipe's `exports` table as the declared fallback for
+what the files compute instead of spell out:
 
     [version.default.exports]
     libs = ["mylib"]                          # meson target names; the link order
@@ -11,21 +14,22 @@ declared by the recipe next to `libs`, in the `exports` table:
     cflags = ["-pthread"]
     system_libs = ["m"]
 
-`${srcdir}` and `${builddir}` may be used in the paths. Libraries are exposed in the order
-listed, which must put a library before the ones it depends on.
+`libs` is always the recipe's (which targets to expose and in what order); the
+other fields are read from the build files whenever they can be, this table only
+when they cannot. `${srcdir}` and `${builddir}` may be used in the paths.
 """
 
 import json
 import os
 from pathlib import Path
 
-from ... import GnbError, backends, utils
+from ... import GnbError, backends, log, utils
 from ...plan.nodes import PackageNode
 from ..external import ExternalBackend
 from ..interface import Interface, TargetInterface
+from . import ast_parse
 
 CROSS_FILE = "gnb-cross.ini"
-
 
 def meson_string(item: object) -> str:
     return "'" + str(item).replace("\\", "\\\\").replace("'", "\\'") + "'"
@@ -134,7 +138,6 @@ class MesonBackend(ExternalBackend):
         except ValueError as error:
             raise GnbError(f"package {name!r}: unreadable meson introspection: {error}") from error
         by_name = {t["name"]: t for t in listed if t["type"].endswith("library")}
-        exports = node.exports if isinstance(node.exports, dict) else {}
         libs = self.exported_targets(name, node)
         missing = [lib for lib in libs if lib not in by_name]
         if missing:
@@ -142,21 +145,56 @@ class MesonBackend(ExternalBackend):
                 f"package {name!r}: exports libs {', '.join(missing)} are not library targets "
                 f"of the meson project (it has {', '.join(sorted(by_name)) or 'none'})"
             )
+        source = ast_parse.public_interfaces(
+            Path(node.entry).parent, f"package {name!r}"
+        )
+        targets = {}
+        for lib in libs:
+            artifact = by_name[lib]["filename"][0]
+            targets[lib] = TargetInterface(
+                name=lib, artifact=artifact,
+                **self._public_requirements(name, node, lib, source),
+            )
+        return Interface(targets, libs)
+
+    def _public_requirements(
+        self, name: str, node: PackageNode, lib: str, source: dict
+    ) -> dict:
+        """What `lib` asks of its consumers: collected from the package's
+        `declare_dependency` when its build files spell it out, else the recipe's
+        `exports` table (the declared fallback)."""
+        collected = source.get(lib)
+        if collected is not None:
+            return {
+                "include_dirs": collected["include_dirs"],
+                "defines": collected["defines"],
+                "cflags": collected["cflags"],
+                "ldflags": collected["ldflags"],
+                "libs": collected["libs"],
+            }
+        exports = node.exports if isinstance(node.exports, dict) else {}
         values = {"srcdir": str(Path(node.entry).parent), "builddir": node.out}
 
         def expanded(key: str) -> list[str]:
             return [utils.expand_variables(item, values) for item in exports.get(key, [])]
 
-        include_dirs = [
-            path if os.path.isabs(path) else str(Path(node.entry).parent / path)
-            for path in expanded("include_dirs")
-        ]
-        targets = {}
-        for lib in libs:
-            artifact = by_name[lib]["filename"][0]
-            targets[lib] = TargetInterface(
-                name=lib, artifact=artifact, include_dirs=include_dirs,
-                defines=expanded("defines"), cflags=expanded("cflags"),
-                ldflags=expanded("ldflags"), libs=expanded("system_libs"),
+        if exports:
+            log.debug(
+                f"package {name!r}: {lib}: interface from the recipe's exports "
+                "(not collectable from the build files)"
             )
-        return Interface(targets, libs)
+            return {
+                "include_dirs": [
+                    path if os.path.isabs(path) else str(Path(node.entry).parent / path)
+                    for path in expanded("include_dirs")
+                ],
+                "defines": expanded("defines"),
+                "cflags": expanded("cflags"),
+                "ldflags": expanded("ldflags"),
+                "libs": expanded("system_libs"),
+            }
+        raise GnbError(
+            f"package {name!r}: {lib}: its public requirements are not in the build "
+            "files (a computed `declare_dependency`) and the recipe has no exports "
+            "table for it; add one"
+        )

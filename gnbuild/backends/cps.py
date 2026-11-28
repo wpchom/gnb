@@ -11,8 +11,10 @@ Component fields map to `TargetInterface` fields: `includes` ← `include_dirs`,
 `definitions` ← `defines`, `compile_flags` ← `cflags`, `link_flags` ←
 `["-L" + d for d in lib_dirs] + ldflags`, `link_libraries` ← `libs`,
 `requires` ← `[":" + d for d in link_deps]` (in-package only), and `location`
-is the artifact of an archive/dylib component. Frameworks have no CPS field;
-registration keeps using the in-memory `Interface`, so they never round-trip.
+is the artifact of an archive/dylib component. macOS frameworks travel in
+tool-specific extensions (`x_gnb_frameworks` and friends): the spec says
+unrecognized attributes are ignored and recommends the `x_<tool>_` prefix, so
+the file stays a valid CPS for other readers.
 """
 
 import json
@@ -102,7 +104,7 @@ def _component_of(target: TargetInterface) -> dict:
     if target.include_dirs:
         component["includes"] = list(target.include_dirs)
     if target.defines:
-        component["definitions"] = _definitions_of(target.defines)
+        component["definitions"] = _definitions_of(target.defines, f"target {target.name!r}")
     if target.cflags:
         component["compile_flags"] = list(target.cflags)
     link_flags = [f"-L{directory}" for directory in target.lib_dirs] + list(target.ldflags)
@@ -112,6 +114,12 @@ def _component_of(target: TargetInterface) -> dict:
         component["link_libraries"] = list(target.libs)
     if target.link_deps:
         component["requires"] = [f":{dep}" for dep in target.link_deps]
+    # macOS frameworks: a tool-specific extension (the spec says unrecognized attributes
+    # are ignored and recommends the x_<tool>_ prefix), so a GN consumer still gets them
+    for key in ("frameworks", "weak_frameworks", "framework_dirs"):
+        values = getattr(target, key)
+        if values:
+            component[f"x_gnb_{key}"] = list(values)
     return component
 
 
@@ -120,51 +128,91 @@ def _component_type(artifact: str) -> str:
     interface (header-only) component. An object file (`source_set`) is an interface
     with a location: it has no library file to link, but what it built is still the
     component's."""
-    suffix = Path(artifact).suffix.lower()
-    if suffix in (".a", ".lib"):
+    name = artifact.rsplit("/", 1)[-1].lower()
+    if name.endswith((".a", ".lib")):
         return "archive"
-    if suffix in (".so", ".dylib", ".dll"):
+    # `libfoo.so.1` and `.so.1.2` are the same shared library as `libfoo.so`
+    if name.endswith(".so") or ".so." in name or name.endswith((".dylib", ".dll")):
         return "dylib"
     return "interface"
 
 
-def _definitions_of(defines: list[str]) -> dict:
-    """CMake-style `NAME`/`NAME=VALUE` defines as CPS's per-config mapping."""
-    return {
-        "*": {
-            name: (value if separator else None)
-            for define in defines
-            for name, separator, value in [define.partition("=")]
-        }
-    }
+def _definitions_of(defines: list[str], where: str) -> dict:
+    """CMake-style `NAME`/`NAME=VALUE` defines as CPS's per-config mapping.
+
+    A name defined twice with different meanings (`NAME` and `NAME=VALUE`) cannot
+    live in one CPS mapping, so that is an error rather than a silent override."""
+    mapping: dict[str, str | None] = {}
+    for define in defines:
+        name, separator, value = define.partition("=")
+        meaning = value if separator else None
+        if name in mapping and mapping[name] != meaning:
+            raise GnbError(
+                f"{where}: define {name!r} is both bare and set to a value; "
+                "the CPS document cannot say both"
+            )
+        mapping[name] = meaning
+    return {"*": mapping}
 
 
 def _target_of(name: str, component: object, where: str) -> TargetInterface:
     """One CPS component back into a `TargetInterface`."""
     if not isinstance(component, dict):
         raise GnbError(f"{where}: CPS component {name!r} is not an object")
+    location = component.get("location")
+    if location is not None and not isinstance(location, str):
+        raise GnbError(f"{where}: CPS component {name!r}: 'location' is not a string")
+    lists = {}
+    for key in ("includes", "compile_flags", "link_libraries"):
+        value = component.get(key)
+        if value is None:
+            value = []
+        if not (isinstance(value, list) and all(isinstance(item, str) for item in value)):
+            raise GnbError(f"{where}: CPS component {name!r}: '{key}' is not a list of strings")
+        lists[key] = value
+    link_flags = component.get("link_flags")
+    if link_flags is None:
+        link_flags = []
+    if not (isinstance(link_flags, list) and all(isinstance(f, str) for f in link_flags)):
+        raise GnbError(f"{where}: CPS component {name!r}: 'link_flags' is not a list of strings")
     link_deps = []
     for dep in component.get("requires") or []:
         if not (isinstance(dep, str) and dep.startswith(":")):
             raise GnbError(f"{where}: CPS component {name!r}: bad requires entry {dep!r}")
         link_deps.append(dep[1:])
     lib_dirs, ldflags = [], []
-    for flag in component.get("link_flags") or []:
+    for flag in link_flags:
         if flag.startswith("-L"):
             lib_dirs.append(flag[2:])
         else:
             ldflags.append(flag)
     return TargetInterface(
         name=name,
-        artifact=component.get("location") or "",
-        include_dirs=list(component.get("includes") or []),
+        artifact=location or "",
+        include_dirs=lists["includes"],
         defines=_defines_of(component.get("definitions")),
-        cflags=list(component.get("compile_flags") or []),
+        cflags=lists["compile_flags"],
         ldflags=ldflags,
         lib_dirs=lib_dirs,
-        libs=list(component.get("link_libraries") or []),
+        libs=lists["link_libraries"],
         link_deps=link_deps,
+        frameworks=_extension_of(name, component, "frameworks", where),
+        weak_frameworks=_extension_of(name, component, "weak_frameworks", where),
+        framework_dirs=_extension_of(name, component, "framework_dirs", where),
     )
+
+
+def _extension_of(name: str, component: dict, key: str, where: str) -> list[str]:
+    """A gnb tool-specific extension attribute (`x_gnb_<key>`) back into the
+    interface; other tools' extensions are ignored, as the spec says."""
+    value = component.get(f"x_gnb_{key}")
+    if value is None:
+        return []
+    if not (isinstance(value, list) and all(isinstance(item, str) for item in value)):
+        raise GnbError(
+            f"{where}: CPS component {name!r}: 'x_gnb_{key}' is not a list of strings"
+        )
+    return value
 
 
 def _defines_of(definitions: object) -> list[str]:
