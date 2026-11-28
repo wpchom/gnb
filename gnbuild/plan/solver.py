@@ -38,33 +38,113 @@ def _dependency_order(graph):
         visit(name)
     return order
 
-
-def _merge_options(name, consumers, overlay):
-    final = overlay.options if overlay else {}
-    keys = {key for dep, _, _ in consumers for key in dep.options}
-    for key in sorted(keys - final.keys()):
-        values = [(dep.options[key], origin, depth)
-                  for dep, origin, depth in consumers if key in dep.options]
-        nearest = min(depth for _, _, depth in values)
-        peers = [(value, origin) for value, origin, depth in values if depth == nearest]
-        first = peers[0][0]
-        if not all(isinstance(value, list) for value, _ in peers) and any(
-            type(value) is not type(first) or value != first for value, _ in peers
-        ):
-            origins = ", ".join(f"{value!r} (from {origin})" for value, origin in peers)
-            raise GnbError(f"package {name!r}: option {key!r} conflict: {origins}")
-    merged: dict = {}
-    for options in [*(dep.options for dep, _, _ in consumers), final]:
-        for key, value in options.items():
-            if isinstance(value, list) and isinstance(merged.get(key), list):
-                unique = []
-                for item in [*value, *merged[key]]:
-                    if item not in unique:
-                        unique.append(item)
-                merged[key] = unique
-            else:
-                merged[key] = deepcopy(value)
+def _merge_configs(profile, recipe, requests, overlay):
+    """A package's compile table: the profile's defaults, then the recipe's own and
+    every consumer's request merged key by key (lists concatenated and deduplicated,
+    the recipe's flags first), an overlay replacing a whole key (the profile's
+    [packages.override.<name>] arbitrates)."""
+    merged = deepcopy(recipe)
+    for key in {**profile, **merged}:
+        values = list(profile.get(key) or [])
+        values += [item for item in merged.get(key) or [] if item not in values]
+        merged[key] = values
+    for configs, _ in requests:
+        for key, value in configs.items():
+            current = merged.setdefault(key, [])
+            merged[key] = current + [item for item in value if item not in current]
+    if overlay:
+        merged.update(deepcopy(overlay))
     return merged
+
+
+def _merge_options(name, consumers, overlay, declared, strict=False):
+    """A package's options: every consumer's request agreed on one value per key.
+
+    The recipe's declared defaults are the base (`declared`, from its
+    [versions.<key>.options] tables; a key absent from it is undeclared). A declared
+    boolean merges with `or` — a feature, maximized: any consumer turning it on gets
+    it on, and one instance serves everyone. A list merges as a union. Any other
+    value must be the same everywhere: one package, one instance, one value. An
+    undeclared key follows the same rule in lenient mode (the default); in strict
+    mode (the profile's [packages] strict) requesting one is an error. The overlay
+    (the profile's [packages.override.<name>].options) replaces keys whole: it
+    arbitrates, so no request is checked against it.
+
+    `consumers` are (Dependency, origin, depth) as `_node` receives them; the sort
+    that puts the deepest first (so a nearer consumer's value wins on ties) happens
+    here, not at the caller."""
+    consumers = sorted(consumers, key=lambda item: (-item[2], item[1]))
+    final = overlay.options if overlay else {}
+    requests = [(dep.options, origin) for dep, origin, _ in consumers]
+    merged: dict = deepcopy(declared or {})
+    for key in sorted({k for options, _ in requests for k in options} - final.keys()):
+        if key not in (declared or {}) and strict:
+            raise GnbError(
+                f"package {name!r}: option {key!r} is not declared by its recipe "
+                "(add it to [versions.<key>.options]); the profile's [packages] "
+                "strict demands declared options"
+            )
+        asked = [(options[key], origin) for options, origin in requests if key in options]
+        default = merged.get(key)
+        if key not in (declared or {}) and default is None:
+            default = asked[0][0]  # undeclared: no type to check against, first wins ties
+        for value, origin in asked[1:]:
+            _check_option(name, key, value, asked[0][0], origin, asked[0][1])
+        if key in (declared or {}) and isinstance(declared[key], (bool, int, str)):
+            # a request must match the declared type (bool is an int in Python:
+            # True would equal 1)
+            first_value = asked[0][0]
+            if isinstance(declared[key], bool) != isinstance(first_value, bool) or (
+                not isinstance(first_value, bool)
+                and type(declared[key]) is not type(first_value)
+            ):
+                raise GnbError(
+                    f"package {name!r}: option {key!r}: {first_value!r} (from "
+                    f"{asked[0][1]}) does not match its recipe's declared type "
+                    f"{type(declared[key]).__name__}"
+                )
+        value = _option_value(name, key, asked, default)
+        merged[key] = value
+    for key, value in final.items():
+        merged[key] = deepcopy(value)
+    return merged
+
+
+def _check_option(name, key, value, first, origin, first_origin):
+    """Refuse one key asked for two values that cannot coexist: booleans (a feature,
+    maximized by `or`) and lists (a union) always can."""
+    if isinstance(value, bool) and isinstance(first, bool):
+        return
+    if isinstance(value, list) or isinstance(first, list):
+        return  # lists merge as a union
+    if type(value) is not type(first):  # bool is an int in Python: True would equal 1
+        raise GnbError(
+            f"package {name!r}: option {key!r} conflict: {value!r} (from {origin}) "
+            f"and {first!r} (from {first_origin}); the profile's "
+            "[packages.override.<name>] decides one"
+        )
+    if value is not first and value != first:
+        raise GnbError(
+            f"package {name!r}: option {key!r} conflict: {value!r} (from {origin}) "
+            f"and {first!r} (from {first_origin}); the profile's "
+            "[packages.override.<name>] decides one"
+        )
+
+
+def _option_value(name, key, asked, default):
+    """The value one key takes: a boolean is `or`ed (a feature, maximized), a list is
+    the union, anything else is the value every request agreed on."""
+    values = [value for value, _ in asked]
+    if all(isinstance(value, bool) for value in values):
+        # the recipe's default turns on too: a feature declared on is on
+        base = bool(default) if isinstance(default, bool) else False
+        return any([base, *values])
+    if all(isinstance(value, list) for value in values):
+        unique = list(default or []) if isinstance(default, list) else []
+        for value in values:
+            unique += [item for item in value if item not in unique]
+        return unique
+    return deepcopy(values[0])
 
 
 def _describe_constraints(wanted: list[tuple[str, str]]) -> str:
@@ -120,28 +200,37 @@ class Solver:
         return packages, order
 
     def _project_node(self) -> PackageNode:
-        """The project as a package: kind "source" with a BUILD.gn entry, built by GN itself
-        into the output directory; no recipe, url or hash, so nothing fetches it."""
+        """The project as a package: kind "source" with the entry its [versions.default]
+        names (BUILD.gn at the project root when it does not), built by GN itself into
+        the output directory; no recipe, url or hash, so nothing fetches it."""
         name = self.project.name
         if name in self.located or name in self.previous:
             raise GnbError(
                 f"the project name {name!r} is also a package name; rename one of them"
             )
+        # what the project's [versions.default] says, with the same defaults a
+        # package gets: the entry names the build file, the url a local source dir
+        entry = utils.expand_variables(self.project.entry, {"srcdir": str(self.root)}) or "BUILD.gn"
+        entry_path = Path(entry)
+        source_root = sources.local_dir(
+            utils.expand_variables(self.project.url, {"srcdir": str(self.root)}) or ".",
+            self.root, self.root, name,
+        )
         return PackageNode(
             recipe="",
             kind="source",
             version=self.project.version,
             url="",
             hash="",
-            root=str(self.root),
+            root=str(source_root),
             out=str(self.out),
-            entry=str(self.root / "BUILD.gn"),
+            entry=str(entry_path if entry_path.is_absolute() else source_root / entry_path),
             exports={},
             configs=deepcopy(self.project_configs),
             options=deepcopy(self.project_options),
             deps=sorted(self.project.deps),
             scripts=[],
-            license="",
+            license=self.project.license,
         )
 
     def _locate_recipe(self, name, entries) -> LocatedRecipe:
@@ -161,7 +250,7 @@ class Solver:
         """What the build asks for: the project's dependencies, and the package whose
         toolchain the profile uses."""
         roots = [
-            (name, dep, f"project {self.root / tomlparse.GNB_TOML} [deps.{name}]")
+            (name, dep, f"project {self.root / tomlparse.GNB_TOML} [versions.default.deps.{name}]")
             for name, dep in sorted(self.project.deps.items())
         ]
         if self.profile.toolchain_package:
@@ -192,10 +281,11 @@ class Solver:
     def _constraints(self, name, entries) -> list[tuple[str, str]]:
         """What is asked of package `name`: (version constraint, who asked) pairs."""
         result = [(dep.version or "*", origin) for dep, origin, _ in entries]
-        overlay = self.profile.deps.get(name)
+        overlay = self.profile.overrides.get(name)
         if overlay and overlay.version:
             result.append(
-                (overlay.version, f"profile {self.profile.path.resolve()} [deps.{name}]")
+                (overlay.version, f"profile {self.profile.path.resolve()} "
+                 f"[packages.override.{name}]")
             )
         return result
 
@@ -276,19 +366,21 @@ class Solver:
 
     def _node(self, name, selected, entries, deps, depths) -> PackageNode:
         recipe, directory = self.located[name]
-        overlay = self.profile.deps.get(name)
+        overlay = self.profile.overrides.get(name)
         consumers = sorted(
             ((dep, origin, 0 if parent is None else depths[parent] + 1)
              for dep, origin, parent in entries),
             key=lambda item: (-item[2], item[1]),
         )
-        configs = deepcopy(self.profile.configs)
-        configs.update(deepcopy(selected.configs or {}))
-        for dep, _, _ in consumers:
-            configs.update(deepcopy(dep.configs))
-        if overlay:
-            configs.update(deepcopy(overlay.configs))
-        options = _merge_options(name, consumers, overlay)
+        configs = _merge_configs(
+            self.profile.configs, selected.configs or {},
+            [(dep.configs, origin) for dep, _, origin in consumers],
+            overlay.configs if overlay else None,
+        )
+        options = _merge_options(
+            name, consumers, overlay, selected.options,
+            strict=self.profile.strict_options,
+        )
         values = {
             "project_dir": str(self.root), "pkgdir": str(directory),
             "srcdir": str(self.cache.package_dir(name, selected.version)),

@@ -1,6 +1,6 @@
 """Typed inputs read from gnb.toml, profile and recipe files, and version selection.
 
-A recipe (`Recipe`) is a package definition: its `[version.<key>]` tables become
+A recipe (`Recipe`) is a package definition: its `[versions.<key>]` tables become
 `RecipeVersion`s. It is not a plan node (`nodes.PackageNode`), which is one chosen
 version inside a build plan.
 """
@@ -31,6 +31,10 @@ class Project:
     deps: dict[str, Dependency]
     configs: dict = field(default_factory=dict)
     options: dict = field(default_factory=dict)
+    description: str = ""  # the project's own words, recorded (not interpreted)
+    license: str = ""
+    url: str = ""  # [versions.default] url: "" means the project directory itself
+    entry: str = ""  # [versions.default] entry: "" means BUILD.gn at the project root
 
 
 @dataclass(frozen=True)
@@ -41,8 +45,9 @@ class Profile:
     toolchain: str  # builtin name, toml path or "@package"; "" = the builtin host toolchain
     target: Target  # what it builds for; all "" = this host
     configs: dict  # cflags, defines, include_dirs, ...
-    options: dict  # cmake -D options / gn --args=
-    deps: dict[str, Dependency] = field(default_factory=dict)
+    options: dict  # cmake -D options / gn --args=  (the project's own)
+    strict_options: bool = False  # [packages] strict: an undeclared option key is an error
+    overrides: dict[str, Dependency] = field(default_factory=dict)  # [packages.override.<name>]
 
     @property
     def toolchain_package(self) -> str:
@@ -52,7 +57,7 @@ class Profile:
 
 @dataclass(frozen=True)
 class RecipeVersion:
-    """One [version.<key>] table, including package configs. "default"
+    """One [versions.<key>] table, including package configs. "default"
     is the fallback template; a concrete version overlays it field by field."""
 
     version: str = ""  # the resolved key (empty on raw package tables)
@@ -63,6 +68,7 @@ class RecipeVersion:
     exports: list | dict | None = None  # list: GN targets; dict: interface
     deps: dict[str, Dependency] | None = None  # other packages this needs
     configs: dict | None = None
+    options: dict | None = None  # declared option surface: key -> default (TOML type is the type)
     scripts: list[str] | None = None  # GN files the package ships; imported into every BUILD.gn
     # "<os>-<cpu>" -> {"url", "hash"} that replace the above
     platform: dict | None = None
@@ -74,6 +80,10 @@ class Recipe:
     kind: str  # "source" | "binary" | "library"
     versions: dict[str, RecipeVersion]  # "default" = fallback, pins = keys
     license: str = ""  # what the package is distributed under, as the recipe words it
+    description: str = ""  # free text; recorded, not interpreted
+    version: str = ""  # the top-level version key: a project's one, a package's default pin
+    repos: list[str] = field(default_factory=list)  # a project's recipe repositories (a
+    # recipe's parses but is ignored)
 
 
 def select_version(
@@ -99,7 +109,7 @@ def pin_version(
     if key == "default" or key not in recipe.versions:
         raise GnbError(f"{recipe.name}: unknown version pin {key!r}")
     if "default" not in recipe.versions:
-        raise GnbError(f"{recipe.name}: [version.default] is required")
+        raise GnbError(f"{recipe.name}: [versions.default] is required")
     base, selected = recipe.versions["default"], recipe.versions[key]
     exports = selected.exports if selected.exports is not None else base.exports
     if isinstance(base.exports, dict) and isinstance(exports, dict):
@@ -135,6 +145,7 @@ def pin_version(
         entry=entry,
         deps=deepcopy({**(base.deps or {}), **(selected.deps or {})}),
         configs=deepcopy({**(base.configs or {}), **(selected.configs or {})}),
+        options=deepcopy({**(base.options or {}), **(selected.options or {})}),
         scripts=list(selected.scripts if selected.scripts is not None else base.scripts or []),
     )
 

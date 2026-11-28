@@ -4,7 +4,7 @@ English reference. The Chinese reference is `README_CN.md`, included in this rep
 
 gnb is a package build tool based on GN and Ninja. The current `gnbuild` package provides TOML parsing, semantic-version resolution, dependency solving into a build plan, and build backends (`GNBackend`, `CMakeBackend`, `MesonBackend`) that configure, build and clean the output directory. It requires Python >= 3.11 and uses the standard library. Version: 0.1.4.
 
-The loaders in `gnbuild.plan.tomlparse` are `load_project(root)`, `load_profile(path)` and `load_recipe(root)`; the data types `Dependency`, `Project`, `Profile`, `Recipe` and `RecipeVersion`, with `select_version(recipe, spec)` and `pin_version(recipe, key)`, are in `gnbuild.plan.inputs`; table checks are in `gnbuild.plan.validate`. `gnbuild.plan.semver` provides `Constraint(parts, op)`, `SortKey`, `parse_constraint(spec)`, `satisfies(rule, version)` and `highest_satisfying(spec, versions)`.
+The loaders in `gnbuild.plan.tomlparse` are `load_project(root)`, `load_profile(path)` and `load_package(root)` (one zero-branch grammar for projects and recipes; `load_recipe` adds the directory-name rule); the data types `Dependency`, `Project`, `Profile`, `Recipe` and `RecipeVersion`, with `select_version(recipe, spec)` and `pin_version(recipe, key)`, are in `gnbuild.plan.inputs`; table checks are in `gnbuild.plan.validate`. `gnbuild.plan.semver` provides `Constraint(parts, op)`, `SortKey`, `parse_constraint(spec)`, `satisfies(rule, version)` and `highest_satisfying(spec, versions)`.
 
 Current code lives in `gnbuild/`; tests live in `gnbuild/tests/` (offline: local HTTP server and Git repositories; run `python -B -m pytest`, needs pytest; tests for aria2c, axel, curl and wget skip when the tool is missing). Layout: `utils.py` (shared helpers), `log.py` (all console output), `package/` (package sources: `repos` with `LocalRepo`/`GitRepo`/`ManifestRepo`, `download` with the `*Downloader` backends, `archive` with `TarArchive`/`ZipArchive`, `sources` (fetch one package source), `cache`), `backends/` (`BuildBackend` base in `__init__.py`, `gn/`, `cmake/`, `meson/`, `project.py` with `OutputDir`, shared `external.py`/`runner.py`/`interface.py`, `toolchain.py` with the target checks, `gntext.py` for GN text), `commands/` (CLI), `plan/` (`Plan`; input parsing in `tomlparse`, `inputs`, `validate` and `semver`; the platform and toolchain models in `target` and `toolchain`; `solver.py` with the `Solver`; `recipes.py` finding a recipe and fetching a package by name; `nodes.py` typed nodes), `profiles/` (bundled profiles), `toolchains/` (builtin toolchains). `gnb config` parses the inputs into one JSON build plan, fetches package sources and configures the output directory; `gnb build` and `gnb clean` run the backends; package sources are also fetched by `gnb package fetch`.
 
@@ -64,7 +64,7 @@ Configuration scopes, low to high precedence:
 | `packages.<name>.configs` | shared profile configs → selected recipe configs → dependency configs → profile's named dependency configs |
 | `packages.<name>.options` | dependency options (nearer to the project wins) → profile's named dependency options |
 
-Top-level profile `configs` are shared compile defaults; top-level profile `options` never reach packages. Project TOML accepts top-level `configs/options`. A recipe may carry `version.default.configs` (version pins override them by key) but no `options`: options are inputs to a package, set where it is depended on, in `[deps.<name>.options]` of the project, a profile or another recipe. Dependency tables accept `configs/options`, and profile `deps.<name>` overlays reachable packages, including transitive ones, without adding unused dependencies. Nearer project dependencies take precedence; unresolved same-depth scalar option conflicts fail. Config lists replace per key; option lists are concatenated higher precedence first and deduplicated.
+Top-level profile `configs` are shared compile defaults; top-level profile `options` never reach packages. A project carries its configs/options in `[versions.default.configs/options]`. A recipe may carry `versions.default.configs` (version pins override them by key); options are inputs to a package, set where it is depended on, in `[versions.default.deps.<name>.options]` of the project or another recipe, or `[packages.override.<name>.options]` of a profile. Dependency tables accept `configs/options`, and profile `packages.override.<name>` overlays reachable packages, including transitive ones, without adding unused dependencies. Nearer project dependencies take precedence; unresolved same-depth scalar option conflicts fail. Config lists replace per key; option lists are concatenated higher precedence first and deduplicated.
 
 Options reach only the package they are set on (the project's own `[options]` go to the project's `.gn`, never to a package), and each backend hands them to its build system as that system takes them, including unknown ones: meson fails on an option it does not declare, CMake warns about the variables the project never read, GN drops a key no `declare_args()` declares. A list option is a list for each build system (`-DA=a;b`, meson's `['a', 'b']`, GN's `[ "a", "b" ]`).
 
@@ -83,7 +83,7 @@ cflags = ["-Os"]
 FEATURE = true
 ```
 
-`[profile] launcher` (a compiler launcher such as `ccache`) is resolved when `gnb config` runs and recorded in `build.json`: omitted → `sccache`, else `ccache`, else none, found on `PATH`; `""` disables it; a named launcher missing from `PATH` fails `config`. A recipe's `[package]` takes `name`, `kind` (`source`, `binary` or `library`, default `source`) and an optional `license` (a string such as `"MIT"`, not interpreted; `gnb config -v` and `build.json` show it).
+`[profile] launcher` (a compiler launcher such as `ccache`) is resolved when `gnb config` runs and recorded in `build.json`: omitted → `sccache`, else `ccache`, else none, found on `PATH`; `""` disables it; a named launcher missing from `PATH` fails `config`. A gnb.toml takes top-level `name`, `kind` (`source`, `binary` or `library`, default `source`), `version`, `repos`, an optional `license` and `description` (free text, not interpreted; `gnb config -v` and `build.json` show them); a recipe's `repos` is ignored.
 
 Selected versions are recorded in `build.json`, and `gnb build -c` plans again keeping them: a package keeps its version while the constraints still allow it, so a newer release of a recipe does not move a build that is only cleaned. Raise the constraint in `gnb.toml`, or run `gnb config` again (it selects the newest), to move.
 
@@ -156,22 +156,42 @@ The scopes and their precedence are in [Configuration parsing](#configuration-pa
 
 ## Project file: gnb.toml
 
-A project is a directory with a `BUILD.gn`. Its optional `gnb.toml`:
+A project is a directory with a `BUILD.gn`. Its optional `gnb.toml` is the same
+file a package recipe is — the same top-level identity keys, the same
+`[versions.*]` tables — and only the reading differs: a project is the last
+package on the tree (nothing fetches it: its source is the project directory,
+its entry defaults to the root `BUILD.gn`), it has one version (the top-level
+`version` key, never a `[versions."x"]` pin), and its `repos` lists the recipe
+repositories (a recipe may write `repos` too; it is ignored):
 
 ```toml
-[project]
 name = "demo"                  # required; a package name (lowercase letters, digits, _ . -)
-version = ""
+version = ""                   # the one version a project has
 repos = ["packages/"]          # recipe repositories, searched in order
+description = "..."            # optional, recorded
+license = "MIT"                # optional, recorded
 
-[deps.mylib]                   # a package the project uses
+[versions.default]             # the project's own table
+entry = "BUILD.gn"             # optional; the root BUILD.gn when omitted
+
+[versions.default.deps.mylib]  # a package the project uses
 version = "^1.2"               # semver constraint; "" = newest stable
 options = { MYLIB_LEVEL = 2 }  # package options; ${project_dir} expands
 configs = { defines = ["FEATURE"] }
 
-[configs]                      # project-only compile flags
-[options]                      # project-only options
+[versions.default.configs]     # project-only compile flags
+cflags = ["-O2"]
+[versions.default.options]     # project-only options
+DEBUG = true
 ```
+
+`kind` is implicit `source` and must be (a project is built by GN itself);
+`[versions.default]` accepts the same fields a recipe's does (`url` may
+name a local source directory, `scripts` the GN files the project ships).
+The older shapes are refused with a pointer to the new one: the `[package]`
+(or `[project]`) wrapper table, the singular `[version.*]` tables, and the
+top-level `[deps]`/`[configs]`/`[options]` tables (they moved to
+`[versions.default.deps/configs/options]`).
 
 A repository entry is a relative path (against the project directory), an absolute path, a `file://` URI, a Git URL (`git://`, `ssh://`, `https://...git`) or a checksum-verified HTTP manifest. Git repositories are cloned once at HEAD into the cache; their URLs carry no revision, since immutable pinning happens inside each package's recipe.
 
@@ -180,37 +200,37 @@ A repository entry is a relative path (against the project directory), an absolu
 A recipe lives at `<repo>/<p>/<pkgname>/gnb.toml`, where `<p>` is the first letter of the package name (`packages/l/lvgl/gnb.toml`); a recipe directly under `<repo>/<pkgname>/` is not found:
 
 ```toml
-[package]
 name = "mylib"                 # must match the directory name
 kind = "source"                # or "binary" (tools), "library" (prebuilt libraries)
-license = "MIT"                # optional, free text
+version = "1.2.0"              # optional: the pin a plain dependency ("" spec) selects
+license = "MIT"                # optional, free text; description likewise
 
-[version.default]              # template for every version
+[versions.default]             # template for every version
 url = "https://example.org/mylib-${version}.tar.gz"
 entry = "CMakeLists.txt"       # required: the build file (BUILD.gn, CMakeLists.txt or
                                # meson.build); a library package names its BUILD.gn
 
-[version."1.2.0"]              # a pin, merged over default field by field
+[versions."1.2.0"]             # a pin, merged over default field by field
 hash = "..."                   # sha256 (archive) or tag/full commit ID (Git)
 
-[version.default.exports]
+[versions.default.exports]
 libs = ["mylib"]               # the library targets `default` exposes (optional for CMake)
 ```
 
 - The URL decides the source kind: a Git URL (`git://`, `ssh://`, `git+...` or ending in `.git`) is shallow-cloned and detached at the pinned revision; a local directory (bare path or `file://`) is used in place and never inspected for `.git`; anything else is an archive that is downloaded and sha256-checked. `${version}` expands in `url`.
 - Local directories have no version semantics: there is one fixed checkout. Use per-version `url` overrides for more.
 - Git pins are tags or full commit IDs; branch names are never accepted, so a branch can never hijack a tag checkout.
-- A package may depend on others with `[version.default.deps.<name>]` (same shape as the project's `[deps]`).
-- `kind = "binary"` means gnb does not build the package, it only fetches it: no backend, no `BUILD.gn`. What it is used for follows from how it is referenced. A **tool** (a compiler, `ninja`, `cmake`) lists `exports.bindirs` (directories relative to the unpacked package, e.g. `["bin"]`), which are put first on `PATH` while `gnb config`, `gnb build` and `gnb clean` run; list the package in a `[deps]` table. A **toolchain** is a package with a `toolchain.toml` file beside its recipe, used by a profile with `toolchain = "@name"`.
+- A package may depend on others with `[versions.default.deps.<name>]` (the same table a project's `[versions.default.deps]` is).
+- `kind = "binary"` means gnb does not build the package, it only fetches it: no backend, no `BUILD.gn`. What it is used for follows from how it is referenced. A **tool** (a compiler, `ninja`, `cmake`) lists `exports.bindirs` (directories relative to the unpacked package, e.g. `["bin"]`), which are put first on `PATH` while `gnb config`, `gnb build` and `gnb clean` run; list the package in a `[versions.default.deps]` table. A **toolchain** is a package with a `toolchain.toml` file beside its recipe, used by a profile with `toolchain = "@name"`.
 - `kind = "library"` is a prebuilt library: headers and library files that nothing builds, for example a vendor SDK. It names no `entry` and runs nothing — the recipe is the whole description, and `gnb config` renders it as configs and groups:
 
 ```toml
-[version.default.exports]
+[versions.default.exports]
 include_dirs = ["include"]                # relative to the source directory
 defines = ["VENDOR_STATIC"]
 system_libs = ["m"]                       # linked as `-lm`
 
-[version."1.0.0".platform."linux-x64".exports]
+[versions."1.0.0".platform."linux-x64".exports]
 libs = ["lib/libvendor.a", "lib/libhelper.a"]  # files of that target, in link order
 ```
 
@@ -219,7 +239,7 @@ libs = ["lib/libvendor.a", "lib/libhelper.a"]  # files of that target, in link o
 - Unlike a tool, a library is selected by the **target** of the profile (`[platform]`, the host when it is omitted), because it is linked into what the profile builds. Its `platform` table gives the files of each target, and the `url`/`hash` of each:
 
 ```toml
-[version."1.0.0".platform.none-arm]
+[versions."1.0.0".platform.none-arm]
 url = "https://example.org/sdk-arm.tar.xz"
 hash = "..."
 ```
@@ -228,14 +248,14 @@ hash = "..."
 - A version of a tool may carry one `platform` table per **host** (the machine gnb runs on) whose `url` and `hash` replace the version's own, because tools ship per platform. Keys are `<os>-<cpu>` in the profile `[platform]` vocabulary (`linux-x64`, `mac-arm64`, `win-x64`, ...). A package with a `platform` table needs an entry for the current host, or `gnb config` fails and lists the hosts it has. This is the host, not the profile's `[platform]` target.
 
 ```toml
-[version."15.3.2".platform."linux-x64"]
+[versions."15.3.2".platform."linux-x64"]
 url = "https://example.org/toolchain-linux-x64.tar.xz"
 hash = "..."
 ```
 - `exports`: CMake reports library targets, include directories, defines, compile and link options itself (through an injected export module), so a CMake recipe needs no `exports` at all. Without `libs` it exports every static or header-only library the project defines and `all` builds (not `EXCLUDE_FROM_ALL`, directly or through its directory, and not imported ones); name others, or restrict the set, with `libs`. Options decide which targets exist. A consumer can name any exported target: `gnb_package("p") { deps = [ "t" ] }`. meson cannot tell public flags from private ones and lists no targets, so its recipe must declare `libs` and the public flags next to it:
 
 ```toml
-[version.default.exports]
+[versions.default.exports]
 libs = ["mylib"]
 include_dirs = ["include", "${builddir}"] # relative to the source directory; also ${srcdir}
 defines = ["MYLIB_STATIC"]
@@ -249,7 +269,7 @@ An `exports` table holds `libs`, `include_dirs`, `defines`, `cflags`, `ldflags` 
 
 ## Scripts shipped by a package
 
-A recipe may list the GN files of its scripts, `scripts = ["${pkgdir}/lvgl_image.gni"]` (in `[version.default]` or a pin; paths use `${pkgdir}`, `${srcdir}`, `${version}`); each defines templates around the package's own scripts. `BUILDCONFIG.gn` imports the static `gnbuild/backends/gn/templates/package.gni`, which imports each of them (dependencies first), so every `BUILD.gn` can call the templates without importing anything; nothing is generated for this. Which scripts a template runs, and with which parameters, is the package's own business: gnb passes nothing through and checks nothing.
+A recipe may list the GN files of its scripts, `scripts = ["${pkgdir}/lvgl_image.gni"]` (in `[versions.default]` or a pin; paths use `${pkgdir}`, `${srcdir}`, `${version}`); each defines templates around the package's own scripts. `BUILDCONFIG.gn` imports the static `gnbuild/backends/gn/templates/package.gni`, which imports each of them (dependencies first), so every `BUILD.gn` can call the templates without importing anything; nothing is generated for this. Which scripts a template runs, and with which parameters, is the package's own business: gnb passes nothing through and checks nothing.
 
 A template runs a script of its package with `gnb_action` (from `package.gni`), an `action` whose `package = "lvgl"` names the package and whose `script = "scripts/LVGLImage.py"` is relative to the package's source directory; everything else is `action`'s own. Two files hold what GN knows: `<out>/toolchain.json`, read once in `templates/BUILD.gn` (its only reader) where `gnb_toolchain` is built, and `<out>/templates.json`, read once in `BUILDCONFIG.gn` as `gnb_packages_info`. Both are written with the plan, before the packages are configured; a package name like `arm-none-eabi-gcc` is not a GN identifier, so the packages are a list. No other GN file looks at either file, and nothing grows with the number of packages. It is the plan as data: `project` (name, version, root), `profile` (name, path), `target` (`os`/`cpu`/`triple`), `scripts` and `packages`; the toolchain is the other file. A package carries what the plan knows about it — `name`, `kind`, `version`, `license`, `deps`, `entry`, `url`, `hash`, `srcdir`, `pkgdir`, `out`, `gen_dir` (= `<out>/packages/<name>/gen`, for what a package generates for itself), `configs`, `options` (a list of `[key, value]` pairs) — and `targets`: its build targets, each with `name`, `artifact`, `exported`, `link_deps` and the requirements a consumer gets (`include_dirs`, `defines`, `cflags`, `ldflags`, `lib_dirs`, `libs`, `frameworks`, `weak_frameworks`, `framework_dirs`). Two shapes are forced by GN: a list rather than a table wherever a key is a package or option name (GN rejects a JSON key that is not an identifier), and text for a float or an integer beyond 32 bits (GN's `read_file` fails the whole document on either). GN has no functions that return a value, so a template cannot be called like `x = gnb_package(...)`; a project target writes below `$target_gen_dir/$target_name` (`<out>/gen/<target>/` for the root `BUILD.gn`), as GN targets do.
 

@@ -1,7 +1,5 @@
-[project]
 name = "arm_fw"
-version = ""
 repos = ["packages"]
 
-[deps.mylib]
+[versions.default.deps.mylib]
 version = "1.0.0"

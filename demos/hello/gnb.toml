@@ -1,3 +1,4 @@
-[project]
 name = "hello"
 version = "0.0.1"
+
+[versions.default]

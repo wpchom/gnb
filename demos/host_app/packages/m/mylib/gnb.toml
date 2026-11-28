@@ -1,9 +1,8 @@
-[package]
 name = "mylib"
 kind = "source"
 
-[version.default]
+[versions.default]
 url = "../../../third_party/mylib"
 entry = "CMakeLists.txt"
 
-[version."1.0.0"]
+[versions."1.0.0"]

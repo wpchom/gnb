@@ -12,7 +12,9 @@ from .toolchain import Toolchain
 
 # option keys (cmake -D / GN args): identifiers, uppercase allowed
 _OPTION_RE = r"[A-Za-z_][A-Za-z0-9_-]*"
-_SCALARS = (str, bool, int, float)
+_SCALARS = (str, bool, int, float)  # float only reaches the request tables; a declared
+# option (the recipe's [versions.<key>.options] defaults) is bool/int/str/list, the types
+# gnb can merge
 
 
 def table_fields(path: Path | str, where: str, table: object, allowed: set[str]) -> None:
@@ -96,6 +98,19 @@ def options(path: Path | str, where: str, value: object) -> dict:
         ):
             raise GnbError(f"{path}: {where}.{key} must be a scalar or list")
     return value
+
+
+def declared_options(path: Path | str, where: str, value: object) -> dict:
+    """A recipe's declared option defaults: bool/int/string/list — the types whose
+    merge rule gnb knows (booleans maximize, lists union, the rest must agree)."""
+    checked = options(path, where, value)
+    for key, val in checked.items():
+        if isinstance(val, float):
+            raise GnbError(
+                f"{path}: {where}.{key}: a declared option is a bool, int, string or "
+                "list, not a float"
+            )
+    return checked
 
 
 def configs(path: Path | str, where: str, value: object) -> dict:

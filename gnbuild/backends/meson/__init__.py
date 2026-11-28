@@ -7,7 +7,7 @@ its consumers is therefore collected from what its build files declare — the
 (see `ast_parse`) — with the recipe's `exports` table as the declared fallback for
 what the files compute instead of spell out:
 
-    [version.default.exports]
+    [versions.default.exports]
     libs = ["mylib"]                          # meson target names; the link order
     include_dirs = ["include", "${builddir}"] # relative to the source directory
     defines = ["MYLIB_STATIC"]

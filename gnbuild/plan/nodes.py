@@ -133,7 +133,7 @@ class PackageNode(_Node):
     options: dict
     deps: list[str]
     scripts: list[str]  # absolute paths of the GN files the package ships
-    license: str  # the recipe's `[package] license`, "" when it names none
+    license: str  # the recipe's top-level `license`, "" when it names none
     _types: ClassVar = {
         "recipe": str, "kind": str, "version": str, "url": str, "hash": str,
         "root": str, "out": str, "entry": str, "exports": (dict, list),

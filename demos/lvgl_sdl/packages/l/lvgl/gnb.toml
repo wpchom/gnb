@@ -1,12 +1,11 @@
-[package]
 name = "lvgl"
 kind = "source"
 
-[version.default]
+[versions.default]
 # the source archive, not the -lite release: that one has no demos/
 url = "https://github.com/lvgl/lvgl/archive/refs/tags/v${version}.zip"
 entry = "CMakeLists.txt"
 scripts = ["${pkgdir}/lvgl_image.gni", "${pkgdir}/lvgl_font.gni"]
 
-[version."9.6.0"]
+[versions."9.6.0"]
 hash = "ed326afa3b2b84a7b1ed1471183108b20efa5ac77d7a8027241bfa78ed2cc6ad"

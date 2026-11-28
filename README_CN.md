@@ -64,7 +64,7 @@ Python API 为 `gnbuild.plan.Plan`：`Plan.create(root, out, profile=None, *, co
 | `packages.<name>.configs` | profile 共享 configs → 选定版本配方 configs → 依赖声明 configs → profile 同名依赖 configs |
 | `packages.<name>.options` | 依赖声明 options（离 project 越近越优先）→ profile 同名依赖 options |
 
-profile 顶层 `configs` 是共享编译默认值，展开到每个节点；顶层 `options` 不传给 package。工程 TOML 支持顶层 `configs/options`；配方可带 `version.default.configs`（具体版本按 key 覆盖），但没有 `options`：options 是输入给包的，写在依赖它的一侧，即工程、profile 或其他配方的 `[deps.<name>.options]`。依赖表支持 `configs/options`，profile 的 `deps.<name>` 只覆盖依赖图中同名的包，也适用于传递依赖，不新增未使用的包。依赖声明离 project 越近，优先级越高；同深度且无法被更高优先级覆盖的标量 option 冲突会报错。configs 列表按 key 替换；options 列表按高优先级在前的顺序拼接并去重。
+profile 顶层 `configs` 是共享编译默认值，展开到每个节点；顶层 `options` 不传给 package。工程自身的 configs/options 写在 `[versions.default.configs/options]`；配方可带 `versions.default.configs`（具体版本按 key 覆盖）：options 是输入给包的，写在依赖它的一侧，即工程或其他配方的 `[versions.default.deps.<name>.options]`，或 profile 的 `[packages.override.<name>.options]`。依赖表支持 `configs/options`，profile 的 `packages.override.<name>` 只覆盖依赖图中同名的包，也适用于传递依赖，不新增未使用的包。依赖声明离 project 越近，优先级越高；同深度且无法被更高优先级覆盖的标量 option 冲突会报错。configs 列表按 key 替换；options 列表按高优先级在前的顺序拼接并去重。
 
 options 只到它被设置的那个包（工程自身的 `[options]` 只进工程的 `.gn`，不传给任何包），各后端按各自构建系统的规则原样传递，未声明的也一样：meson 对未知 option 报错，CMake 对工程从未读取的变量给出告警，GN 丢弃没有任何 `declare_args()` 声明的键。列表类型的 option 在每种构建系统里仍是列表（`-DA=a;b`、meson 的 `['a', 'b']`、GN 的 `[ "a", "b" ]`）。
 
@@ -83,7 +83,7 @@ cflags = ["-Os"]
 FEATURE = true
 ```
 
-`[profile] launcher`（编译器启动器，如 `ccache`）在 `gnb config` 时解析并记入 `build.json`：省略则在 `PATH` 中依次找 `sccache`、`ccache`，都没有则不用；`""` 表示禁用；指定的启动器不在 `PATH` 中时 `config` 失败。配方的 `[package]` 有 `name`、`kind`（`source`、`binary` 或 `library`，默认 `source`）和可选的 `license`（字符串，如 `"MIT"`，gnb 不解释它；`gnb config -v` 和 `build.json` 会显示）。
+`[profile] launcher`（编译器启动器，如 `ccache`）在 `gnb config` 时解析并记入 `build.json`：省略则在 `PATH` 中依次找 `sccache`、`ccache`，都没有则不用；`""` 表示禁用；指定的启动器不在 `PATH` 中时 `config` 失败。gnb.toml 顶层有 `name`、`kind`（`source`、`binary` 或 `library`，默认 `source`）、`version`、`repos` 和可选的 `license`、`description`（自由文本，gnb 不解释；`gnb config -v` 和 `build.json` 会显示）；配方写的 `repos` 被忽略。
 
 选定的版本记录在 `build.json` 里，`gnb build -c` 重新规划时会保留它们：只要约束仍允许，包就保持原版本，所以配方出了新版本不会改变只是清理重建的构建。要升级，就在 `gnb.toml` 里抬高约束，或重新运行 `gnb config`（它选最新的）。
 
@@ -156,22 +156,38 @@ CMake 和 meson 从这份定义取得工具（它们自己认识编译器）。�
 
 ## 工程文件：gnb.toml
 
-工程是含 `BUILD.gn` 的目录，可选的 `gnb.toml`：
+工程是含 `BUILD.gn` 的目录，可选的 `gnb.toml` 与包配方是同一种文件——同样的顶层
+身份键、同样的 `[versions.*]` 表——只是读法不同：工程是树上最后一个包（不需要取
+源码：源码就是工程目录，`entry` 缺省为根目录的 `BUILD.gn`）；它只有一个版本
+（顶层 `version` 键，不允许 `[versions."x"]` 锁定）；它的 `repos` 列出配方仓库
+（配方也可以写 `repos`，但会被忽略）：
 
 ```toml
-[project]
 name = "demo"                  # 必需；包名（小写字母、数字、_ . -）
-version = ""
+version = ""                   # 工程仅有的一个版本
 repos = ["packages/"]          # 配方仓库，按序搜索
+description = "..."            # 可选，仅记录
+license = "MIT"                # 可选，仅记录
 
-[deps.mylib]                   # 工程使用的包
+[versions.default]             # 工程自己的表
+entry = "BUILD.gn"             # 可选；缺省即根 BUILD.gn
+
+[versions.default.deps.mylib]  # 工程使用的包
 version = "^1.2"               # semver 约束；"" = 最新稳定版
 options = { MYLIB_LEVEL = 2 }  # 包选项；展开 ${project_dir}
 configs = { defines = ["FEATURE"] }
 
-[configs]                      # 仅工程的编译选项
-[options]                      # 仅工程的选项
+[versions.default.configs]     # 仅工程的编译选项
+cflags = ["-O2"]
+[versions.default.options]     # 仅工程的选项
+DEBUG = true
 ```
+
+`kind` 隐式为 `source` 且必须是（工程由 GN 自建）；`[versions.default]` 接受
+配方同款字段（`url` 可指本地源码目录，`scripts` 指工程自带的 GN 文件）。旧写法
+一律报错指路新写法：`[package]`（或 `[project]`）包裹表、单数的 `[version.*]`
+表、顶层 `[deps]`/`[configs]`/`[options]` 表（迁到
+`[versions.default.deps/configs/options]`）。
 
 仓库条目可以是相对路径（相对工程目录）、绝对路径、`file://` URI、Git URL（`git://`、`ssh://`、`https://...git`）或带校验的 HTTP manifest。Git 仓库按 HEAD 克隆一次进缓存；仓库 URL 不带版本，不可变的锁定写在各包自己的配方里。
 
@@ -180,36 +196,36 @@ configs = { defines = ["FEATURE"] }
 配方位于 `<repo>/<p>/<pkgname>/gnb.toml`，`<p>` 是包名的首字母（`packages/l/lvgl/gnb.toml`）；直接放在 `<repo>/<pkgname>/` 下的配方找不到：
 
 ```toml
-[package]
 name = "mylib"                 # 必须与目录名一致
 kind = "source"                # 或 "binary"（工具）、"library"（预编译库）
-license = "MIT"                # 可选，自由文本
+version = "1.2.0"              # 可选：普通依赖（"" 约束）选中的版本
+license = "MIT"                # 可选，自由文本；description 同理
 
-[version.default]              # 所有版本的模板
+[versions.default]             # 所有版本的模板
 url = "https://example.org/mylib-${version}.tar.gz"
 entry = "CMakeLists.txt"       # 必填：由 BUILD.gn、CMakeLists.txt 或 meson.build 构建
 
-[version."1.2.0"]              # 具体版本，逐字段覆盖 default
+[versions."1.2.0"]             # 具体版本，逐字段覆盖 default
 hash = "..."                   # sha256（归档）或 tag/完整 commit ID（Git）
 
-[version.default.exports]
+[versions.default.exports]
 libs = ["mylib"]               # `default` 暴露的库目标（CMake 可省略）
 ```
 
 - url 的形状决定来源：Git URL（`git://`、`ssh://`、`git+...` 或以 `.git` 结尾）浅克隆并 detach 到固定的 rev；本地目录（裸路径或 `file://`）原地使用，不探测 `.git`；其余为归档，下载后校验 sha256。`url` 中可用 `${version}`。
 - 本地目录没有版本语义：只有一份固定检出；需要多份时用每版本的 `url` 覆盖。
 - Git 只接受 tag 或完整 commit ID，不认分支名，因此分支永远无法劫持 tag 检出。
-- 包可用 `[version.default.deps.<name>]` 依赖其他包（形状与工程的 `[deps]` 相同）。
-- `kind = "binary"` 表示 gnb 不构建这个包，只获取：没有后端，也不注册 `BUILD.gn`。它的用途取决于被如何引用。**工具**（编译器、`ninja`、`cmake`）写 `exports.bindirs`（相对解压后包目录的目录，如 `["bin"]`），这些目录在 `gnb config`、`gnb build`、`gnb clean` 运行期间放到 `PATH` 最前，把包写进某个 `[deps]` 即可。**工具链**是在配方旁带 `toolchain.toml` 文件的包，由 profile 用 `toolchain = "@name"` 引用。
+- 包可用 `[versions.default.deps.<name>]` 依赖其他包（与工程的 `[versions.default.deps]` 同一张表）。
+- `kind = "binary"` 表示 gnb 不构建这个包，只获取：没有后端，也不注册 `BUILD.gn`。它的用途取决于被如何引用。**工具**（编译器、`ninja`、`cmake`）写 `exports.bindirs`（相对解压后包目录的目录，如 `["bin"]`），这些目录在 `gnb config`、`gnb build`、`gnb clean` 运行期间放到 `PATH` 最前，把包写进某个 `[versions.default.deps]` 即可。**工具链**是在配方旁带 `toolchain.toml` 文件的包，由 profile 用 `toolchain = "@name"` 引用。
 - `kind = "library"` 是预编译库：头文件加库文件，没有人构建它，例如供应商 SDK。它不写 `entry`、不跑任何东西——配方本身就是完整描述，`gnb config` 直接渲染成 config 与 group：
 
 ```toml
-[version.default.exports]
+[versions.default.exports]
 include_dirs = ["include"]                # 相对源码目录
 defines = ["VENDOR_STATIC"]
 system_libs = ["m"]                       # 链接为 `-lm`
 
-[version."1.0.0".platform."linux-x64".exports]
+[versions."1.0.0".platform."linux-x64".exports]
 libs = ["lib/libvendor.a", "lib/libhelper.a"]  # 该 target 的文件，按链接顺序
 ```
 
@@ -218,7 +234,7 @@ libs = ["lib/libvendor.a", "lib/libhelper.a"]  # 该 target 的文件，按链�
 - 与工具不同，库按 profile 的**目标平台**选择（`[platform]`，省略时为宿主），因为它要链接进 profile 所构建的东西。它的 `platform` 表给出每个目标的文件，以及各自的 `url`/`hash`：
 
 ```toml
-[version."1.0.0".platform.none-arm]
+[versions."1.0.0".platform.none-arm]
 url = "https://example.org/sdk-arm.tar.xz"
 hash = "..."
 ```
@@ -227,14 +243,14 @@ hash = "..."
 - 工具的版本可带按**宿主**（运行 gnb 的机器）划分的 `platform` 表，其中的 `url` 和 `hash` 替换该版本自己的值，因为工具按平台发布。键是 profile `[platform]` 词汇的 `<os>-<cpu>`（`linux-x64`、`mac-arm64`、`win-x64` 等）。带 `platform` 表的包必须有当前宿主的条目，否则 `gnb config` 报错并列出已有的宿主。这里是宿主，不是 profile `[platform]` 的目标。
 
 ```toml
-[version."15.3.2".platform."linux-x64"]
+[versions."15.3.2".platform."linux-x64"]
 url = "https://example.org/toolchain-linux-x64.tar.xz"
 hash = "..."
 ```
 - `exports`：CMake 自己报告库目标、include 目录、defines、编译和链接选项（经注入的导出模块），所以 CMake 配方完全不用写 `exports`。不写 `libs` 时导出工程定义的、`all` 会构建的全部静态库和 header-only 库（不含直接或经所在目录被 `EXCLUDE_FROM_ALL` 的，也不含导入目标）；需要其他目标或要限定范围时用 `libs`。哪些目标存在由 options 决定。使用方可以按名字选任一导出目标：`gnb_package("p") { deps = [ "t" ] }`。meson 分不出公开与私有 flag，也不列出目标，所以配方必须声明 `libs` 并在旁边写出公开 flag：
 
 ```toml
-[version.default.exports]
+[versions.default.exports]
 libs = ["mylib"]                          # meson 目标名，按链接顺序
 include_dirs = ["include", "${builddir}"] # 相对源码目录；也可用 ${srcdir}
 defines = ["MYLIB_STATIC"]
@@ -248,7 +264,7 @@ GN 包与预编译库（entry 为 `BUILD.gn`）用普通的 `exports = ["gnlib"]
 
 ## 包携带的脚本
 
-配方可以列出其脚本的 GN 文件：`scripts = ["${pkgdir}/lvgl_image.gni"]`（写在 `[version.default]` 或具体版本里；路径可用 `${pkgdir}`、`${srcdir}`、`${version}`），每个文件围绕包自己的脚本定义模板。`BUILDCONFIG.gn` 导入静态的 `gnbuild/backends/gn/templates/package.gni`，由它逐个导入这些文件（依赖优先），所以所有 `BUILD.gn` 不用 import 就能调用这些模板；这一步不生成任何文件。模板调用哪个脚本、传什么参数是包自己的事：gnb 不透传也不检查。
+配方可以列出其脚本的 GN 文件：`scripts = ["${pkgdir}/lvgl_image.gni"]`（写在 `[versions.default]` 或具体版本里；路径可用 `${pkgdir}`、`${srcdir}`、`${version}`），每个文件围绕包自己的脚本定义模板。`BUILDCONFIG.gn` 导入静态的 `gnbuild/backends/gn/templates/package.gni`，由它逐个导入这些文件（依赖优先），所以所有 `BUILD.gn` 不用 import 就能调用这些模板；这一步不生成任何文件。模板调用哪个脚本、传什么参数是包自己的事：gnb 不透传也不检查。
 
 模板用 `gnb_action`（来自 `package.gni`）运行包里的脚本：它是 `action`，`package = "lvgl"` 指明包，`script = "scripts/LVGLImage.py"` 相对包源码目录，其余都是 `action` 自己的参数。GN 知道的只有两个文件：`<out>/toolchain.json` 由 `templates/BUILD.gn` 读一次（它是唯一读者），就在那里构建 `gnb_toolchain`；`<out>/templates.json` 由 `BUILDCONFIG.gn` 读一次，变量名 `gnb_packages_info`。两者都随计划在配置包之前写好；包名如 `arm-none-eabi-gcc` 不是 GN 标识符，所以包是一个列表。其他 GN 文件都不碰这两个文件，开销也不随包数量增长。它是计划的数据形式：`project`（name、version、root）、`profile`（name、path）、`target`（`os`/`cpu`/`triple`）、`scripts` 和 `packages`；工具链在另一个文件里。包里有计划知道的一切——`name`、`kind`、`version`、`license`、`deps`、`entry`、`url`、`hash`、`srcdir`、`pkgdir`、`out`、`gen_dir`（= `<out>/packages/<包名>/gen`，包给自己生成内容的地方）、`configs`、`options`（`[键, 值]` 列表）——以及 `targets`：它的构建目标，每项有 `name`、`artifact`、`exported`、`link_deps` 和消费者拿到的要求（`include_dirs`、`defines`、`cflags`、`ldflags`、`lib_dirs`、`libs`、`frameworks`、`weak_frameworks`、`framework_dirs`）。两处形状由 GN 决定：键是包名或 option 名时用列表而非表（GN 拒绝非标识符的 JSON 键），浮点和超出 32 位的整数写成文本（GN 的 `read_file` 遇到它们会让整份文件不可读）。GN 没有返回值的函数，所以模板不能写成 `x = gnb_package(...)`；工程目标写在 `$target_gen_dir/$target_name` 下（根 `BUILD.gn` 是 `<out>/gen/<target>/`），与 GN 目标一致。
 

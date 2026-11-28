@@ -1,12 +1,11 @@
-[package]
 name = "multi"
 kind = "source"
 
-[version.default]
+[versions.default]
 url = "../../../third_party/multi"
 entry = "CMakeLists.txt"
 
-[version.default.exports]
+[versions.default.exports]
 libs = ["a"]
 
-[version."1.0.0"]
+[versions."1.0.0"]

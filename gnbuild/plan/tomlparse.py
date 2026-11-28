@@ -1,51 +1,64 @@
-"""Parse gnb.toml (project and package recipes) and profile TOML files.
+"""Parse gnb.toml (one grammar, top-level identity keys) and profiles.
 
-Project file (<root>/gnb.toml):
+A gnb.toml is the same file for a project and for a package recipe, and the
+parser does not know which one it reads: `load_package` takes the top-level
+identity keys plus the [versions.<key>] tables, and the consumers decide what
+the fields mean (`load_recipe` checks the directory-name rule, `load_project`
+checks the one-version rule and reads the project's own table).
 
-    [project]
-    name = "..."
-    version = "..."
-    repos = ["packages/"]           # package dirs, relative to the project dir
+Identity keys (all optional except name):
 
-    [deps.<pkgname>]
-    version = "..."                  # spec: "", "9.6.0", "^9.6", ...
-    options = {KEY = "value", ...}   # package options; ${project_dir} expands later
-    configs = {defines = ["FEATURE"]} # package compile flags
+    name = "..."                      # required; a package name
+    kind = "source"                   # or "binary" (tools), "library" (prebuilt)
+    version = "..."                   # a project's one version; a package's default
+                                      # pin, "" meaning newest stable
+    description = "..."               # recorded, not interpreted
+    license = "..."
+    repos = ["packages/"]             # recipe dirs, relative to the project dir;
+                                      # a recipe may write it, and it is ignored
 
-    [configs]                        # project-only compile flags
-    cflags = ["-O2"]
+Version tables: "default" is the fallback template, every other key a pin
+overlaid on it field by field (selected by the solver or `inputs.select_version`):
 
-    [options]                        # project-only options
-    KEY = "value"
-
-Package recipe (<repo>/<pkg>/gnb.toml): [package] name/kind, then
-[version.default] (the template) and [version."<key>"] pins. A package
-may depend on other packages:
-
-    [package]
-    name = "..."
-    kind = "source"
-
-    [version.default]
-    url = "..."                       # git, archive or local path
+    [versions.default]
+    url = "..."                       # git, archive or local path (default ".")
     hash = "..."                      # sha256 (archive) or rev (git)
     entry = "BUILD.gn"                # required for a source package: the build file that
                                       # builds it (BUILD.gn, CMakeLists.txt, meson.build),
                                       # ${srcdir}-relative or ${pkgdir}/... with the package;
-                                      # a library package names its describing BUILD.gn
+                                      # a library package names no entry
 
     scripts = ["${pkgdir}/tools.gni"] # GN files imported into every BUILD.gn: templates and
                                       # their scripts are the package's own business
 
     # what a *consumer* of the package needs (not how the package itself was built):
     # exported targets, and the flags/defines/dirs its headers and library ask of them
-    [version.default.exports]
+    [versions.default.exports]
     libs = ["target", ...]            # exported targets: optional for cmake, required for meson
 
-    [version.default.deps.<pkgname>]  # same shape as the project's [deps]
-    version = "..."
-    options = {KEY = "value"}
-    configs = {defines = ["FEATURE"]}
+    [versions.default.deps.<pkgname>] # a package this one uses (a project's deps too)
+    version = "..."                   # spec: "", "9.6.0", "^9.6", ...
+    options = {KEY = "value", ...}    # package options; ${project_dir} expands later
+    configs = {defines = ["FEATURE"]} # package compile flags
+
+    [versions.default.configs]         # the package's own compile flags
+    cflags = ["-O2"]
+
+    [versions.default.options]         # declared option surface: key -> default
+    KEY = "value"
+
+    [versions."1.2.0"]                 # a pin, merged over default field by field
+    hash = "..."
+
+A project differs only in what its fields mean: it is the last package on the
+tree, implicitly kind "source", built by GN itself, its source the project
+directory (url defaults to "."), its entry the root BUILD.gn. Its one check is
+the consumer's: [versions."x"] other than "default" is an error, the version
+lives in the top-level `version` key.
+
+The older shapes are refused with a pointer: the [package] (or [project])
+wrapper table, the singular [version.<key>] tables, and the top-level
+[deps]/[configs]/[options] tables (they moved to [versions.default.…]).
 
 Profile file (<name>.toml): [profile] holds name/toolchain/launcher; [platform] the
 cross-build target; [configs]/[options]/[deps] are its top-level siblings. Compile configs are
@@ -118,37 +131,142 @@ def _load_dependencies(path: Path, where: str, value) -> dict[str, Dependency]:
     return deps
 
 
+def load_package(root: Path) -> Recipe:
+    """Load <root>/gnb.toml: the top-level identity keys plus every [versions.<key>]
+    table ("default" = fallback template, the rest pins). One grammar for a project
+    and a package recipe alike; the consumers decide what the fields mean."""
+    path = root / GNB_TOML
+    data = _read(path)
+
+    # the older shapes are refused with a pointer, not parsed
+    old = sorted(key for key in ("package", "project") if key in data)
+    if old:
+        raise GnbError(
+            f"{path}: the [{old[0]}] wrapper table is gone; write its fields "
+            "(name, kind, version, repos, description, license) at the top level"
+        )
+    moved = sorted(key for key in ("deps", "configs", "options") if key in data)
+    if moved:
+        raise GnbError(
+            f"{path}: top-level [{moved[0]}] moved to [versions.default.{moved[0]}]"
+        )
+    if "version" in data and not isinstance(data["version"], str):
+        # a singular [version.<key>] table, or anything but the version key
+        raise GnbError(
+            f"{path}: version is the package's version string; the version tables "
+            'are [versions.<key>] ("default" plus one table per pin)'
+        )
+    validate.table_fields(
+        path, GNB_TOML, data,
+        {"name", "kind", "version", "description", "license", "repos", "versions"},
+    )
+
+    if "name" not in data:
+        raise GnbError(f"{path}: name is required")
+    name = validate.package_name(path, data["name"])
+    kind = data.get("kind", "source")
+    if kind not in ("source", "binary", "library"):
+        raise GnbError(f"{path}: kind must be source, binary or library, got {kind!r}")
+    for key in ("version", "description", "license"):
+        if not isinstance(data.get(key, ""), str):
+            raise GnbError(f"{path}: {key} must be a string")
+    # a recipe's `repos` parses and is ignored; a project's defaults to ["packages"]
+    repos = validate.paths(path, "repos", data.get("repos", []))
+
+    raw = data.get("versions", {})
+    if not isinstance(raw, dict):
+        raise GnbError(f"{path}: [versions] must be a table")
+    if "default" not in raw:
+        raise GnbError(f"{path}: [versions.default] is required")
+    versions = {}
+    for key, table in raw.items():
+        version_where = "versions.default" if key == "default" else f'versions."{key}"'
+        where = f"[{version_where}]"
+        validate.table_fields(
+            path, where, table,
+            {"url", "exports", "hash", "entry", "deps", "configs", "options", "scripts",
+             "platform"},
+        )
+        exports = (  # None: unset here, resolution falls back to default
+            validate.exports(path, "exports", table["exports"]) if "exports" in table else None
+        )
+        deps = (
+            _load_dependencies(path, f"{version_where}.deps", table["deps"])
+            if "deps" in table else None
+        )
+        # url may be empty: a host's `platform` entry can supply it (checked at selection)
+        versions[key] = RecipeVersion(
+            url=str(table.get("url", "")),
+            hash=str(table.get("hash", "")),
+            exports=exports,
+            entry=str(table.get("entry", "")),
+            deps=deps,
+            configs=(
+                validate.configs(path, f"{where}.configs", table["configs"])
+                if "configs" in table else None
+            ),
+            options=(
+                validate.declared_options(path, f"{where}.options", table["options"])
+                if "options" in table else None
+            ),
+            scripts=(
+                validate.paths(path, f"{where}.scripts", table["scripts"])
+                if "scripts" in table else None
+            ),
+            platform=(
+                validate.version_platforms(path, f"{where}.platform", table["platform"])
+                if "platform" in table else None
+            ),
+        )
+    return Recipe(
+        name=name, kind=kind, versions=versions,
+        version=data.get("version", ""), repos=repos,
+        description=data.get("description", ""), license=data.get("license", ""),
+    )
+
+
+def load_recipe(root: Path) -> Recipe:
+    """A package recipe: `load_package` plus the recipe-side rule that the package
+    name is the directory name (its `repos`, if written, is ignored)."""
+    recipe = load_package(root)
+    if recipe.name != root.name:
+        raise GnbError(
+            f"{root / GNB_TOML}: package name {recipe.name!r} != directory name {root.name!r}"
+        )
+    return recipe
+
+
 def load_project(root: Path) -> Project:
+    """The project's gnb.toml as a `Project`: `load_package` plus the project-side
+    rules — one version ([versions."x"] other than "default" is an error), kind
+    "source", repos defaulting to ["packages"] — the project's deps/configs/options
+    read from its [versions.default] table."""
     path = root / GNB_TOML
     if not path.exists():
-        return Project(
-            root=root,
-            name="",
-            version="",
-            repos=[],
-            deps={},
+        return Project(root=root, name="", version="", repos=[], deps={})
+    recipe = load_package(root)
+    if recipe.kind != "source":
+        raise GnbError(f"{path}: a project is built by GN itself; kind must be source")
+    pins = sorted(recipe.versions.keys() - {"default"})
+    if pins:
+        listed = ", ".join(f'[versions."{key}"]' for key in pins)
+        raise GnbError(
+            f"{path}: a project has one version, the top-level `version` key "
+            f"(unexpected {listed})"
         )
-
-    data = _read(path)
-    validate.table_fields(path, GNB_TOML, data, {"project", "deps", "configs", "options"})
-
-    project = data.get("project", {})
-    validate.table_fields(path, "[project]", project, {"name", "version", "repos"})
-    if "name" not in project:
-        raise GnbError(f"{path}: [project] name is required")
-    validate.package_name(path, project["name"])
-    repos = validate.paths(path, "[project] repos", project.get("repos", []))
-
-    deps = _load_dependencies(path, "deps", data.get("deps", {}))
-
+    default = recipe.versions["default"]
     return Project(
         root=root,
-        name=project["name"],
-        version=str(project.get("version", "")),
-        repos=repos,
-        deps=deps,
-        configs=validate.configs(path, "[configs]", data.get("configs", {})),
-        options=validate.options(path, "[options]", data.get("options", {})),
+        name=recipe.name,
+        version=recipe.version,
+        repos=recipe.repos or ["packages"],
+        deps=default.deps or {},
+        configs=default.configs or {},
+        options=default.options or {},
+        description=recipe.description,
+        license=recipe.license,
+        url=default.url,
+        entry=default.entry,
     )
 
 
@@ -171,13 +289,14 @@ def load_profile(path: Path | None) -> Profile:
     path = (BUNDLED_PROFILE if path is None else path).resolve()
 
     data = _read(path)
-    # [profile] holds name/toolchain/launcher; [platform] the target; [configs]/[options]/[deps]
-    # stay top-level siblings of it
+    # [profile] holds name/toolchain/launcher; [platform] the target; [configs]/[options]
+    # stay top-level siblings of it; [packages] holds the package-tree policy (strict)
+    # and the per-package arbitration tables ([packages.override.<name>])
     validate.table_fields(
         path,
         path.name,
         data,
-        {"profile", "platform", "configs", "options", "deps"},
+        {"profile", "platform", "configs", "options", "packages"},
     )
     table = data.get("profile")
     if not isinstance(table, dict) or not table:
@@ -202,10 +321,16 @@ def load_profile(path: Path | None) -> Profile:
         raise GnbError(f"{path}: invalid launcher {launcher!r}")
 
     target = validate.platform(path, data.get("platform", {}))
-
     configs = validate.configs(path, "[configs]", data.get("configs", {}))
-
     options = validate.options(path, "[options]", data.get("options", {}))
+    packages = data.get("packages", {})
+    validate.table_fields(path, "[packages]", packages, {"strict", "override"})
+    strict = packages.get("strict", False)
+    if not isinstance(strict, bool):
+        raise GnbError(f"{path}: [packages] strict must be a boolean")
+    overrides = _load_dependencies(
+        path, "packages.override", packages.get("override", {})
+    )
 
     return Profile(
         path=path,
@@ -215,75 +340,8 @@ def load_profile(path: Path | None) -> Profile:
         target=target,
         configs=configs,
         options=options,
-        deps=_load_dependencies(path, "deps", data.get("deps", {})),
+        strict_options=strict,
+        overrides=overrides,
     )
 
 
-def load_recipe(root: Path) -> Recipe:
-    """Load <root>/gnb.toml: [package] name/kind plus every
-    [version.<key>] table (default = fallback template, the rest pins).
-    Versions are selected by the solver or `inputs.select_version`."""
-    path = root / GNB_TOML
-    data = _read(path)
-    validate.table_fields(path, GNB_TOML, data, {"package", "version"})
-
-    package = data.get("package", {})
-    validate.table_fields(path, "[package]", package, {"name", "kind", "license"})
-    if "name" not in package:
-        raise GnbError(f"{path}: [package] name is required")
-    name = validate.package_name(path, package["name"])
-    if name != root.name:
-        raise GnbError(
-            f"{path}: package name {name!r} != directory name {root.name!r}"
-        )
-    kind = package.get("kind", "source")
-    if kind not in ("source", "binary", "library"):
-        raise GnbError(f"{path}: kind must be source, binary or library, got {kind!r}")
-
-    license = package.get("license", "")
-    if not isinstance(license, str):
-        raise GnbError(f"{path}: [package] license must be a string")
-
-    raw = data.get("version", {})
-    if not isinstance(raw, dict):
-        raise GnbError(f"{path}: [version] must be a table")
-    if "default" not in raw:
-        raise GnbError(f"{path}: [version.default] is required")
-
-    versions = {}
-    for key, table in raw.items():
-        version_where = "version.default" if key == "default" else f'version."{key}"'
-        where = f"[{version_where}]"
-        validate.table_fields(
-            path, where, table,
-            {"url", "exports", "hash", "entry", "deps", "configs", "scripts", "platform"},
-        )
-        exports = (  # None: unset here, resolution falls back to default
-            validate.exports(path, "exports", table["exports"]) if "exports" in table else None
-        )
-        deps = (
-            _load_dependencies(path, f"{version_where}.deps", table["deps"])
-            if "deps" in table else None
-        )
-        # url may be empty: a host's `platform` entry can supply it (checked at selection)
-        versions[key] = RecipeVersion(
-            url=str(table.get("url", "")),
-            hash=str(table.get("hash", "")),
-            exports=exports,
-            entry=str(table.get("entry", "")),
-            deps=deps,
-            configs=(
-                validate.configs(path, f"{where}.configs", table["configs"])
-                if "configs" in table else None
-            ),
-            scripts=(
-                validate.paths(path, f"{where}.scripts", table["scripts"])
-                if "scripts" in table else None
-            ),
-            platform=(
-                validate.version_platforms(path, f"{where}.platform", table["platform"])
-                if "platform" in table else None
-            ),
-        )
-
-    return Recipe(name=name, kind=kind, versions=versions, license=license)
