@@ -56,15 +56,12 @@ directory (url defaults to "."), its entry the root BUILD.gn. Its one check is
 the consumer's: [versions."x"] other than "default" is an error, the version
 lives in the top-level `version` key.
 
-The older shapes are refused with a pointer: the [package] (or [project])
-wrapper table, the singular [version.<key>] tables, and the top-level
-[deps]/[configs]/[options] tables (they moved to [versions.default.…]).
 
 Profile file (<name>.toml): [profile] holds name/toolchain/launcher; [platform] the
-cross-build target; [configs]/[options]/[deps] are its top-level siblings. Compile configs are
-shared defaults; top-level options apply only to the project. The name
-defaults to the filename stem when omitted. No profile path loads the bundled
-profiles/none.toml through the same parser.
+cross-build target; [configs]/[options]/[packages] are its top-level siblings. Compile
+configs are shared defaults; top-level options apply only to the project; [packages]
+holds the tree's policies and the arbiter. The name defaults to the filename stem when
+omitted. No profile path loads the bundled profiles/none.toml through the same parser.
 
     [profile]
     name = "size"                   # optional; default: filename stem
@@ -82,7 +79,10 @@ profiles/none.toml through the same parser.
     [options]                        # project options via GN default_args
     KEY = "value" / true / false
 
-    [deps.<pkgname>.options]         # overlay on this reachable package only
+    [packages]                       # the package tree's policies
+    strict = false                   # true: options must be declared by the recipe
+
+    [packages.override.<pkgname>.options]   # the arbiter, on this reachable package only
     # dependency configs and an optional version constraint are also supported
     KEY = "value" / true / false
 """
@@ -138,23 +138,10 @@ def load_package(root: Path) -> Recipe:
     path = root / GNB_TOML
     data = _read(path)
 
-    # the older shapes are refused with a pointer, not parsed
-    old = sorted(key for key in ("package", "project") if key in data)
-    if old:
-        raise GnbError(
-            f"{path}: the [{old[0]}] wrapper table is gone; write its fields "
-            "(name, kind, version, repos, description, license) at the top level"
-        )
-    moved = sorted(key for key in ("deps", "configs", "options") if key in data)
-    if moved:
-        raise GnbError(
-            f"{path}: top-level [{moved[0]}] moved to [versions.default.{moved[0]}]"
-        )
     if "version" in data and not isinstance(data["version"], str):
-        # a singular [version.<key>] table, or anything but the version key
         raise GnbError(
-            f"{path}: version is the package's version string; the version tables "
-            'are [versions.<key>] ("default" plus one table per pin)'
+            f"{path}: version is the package's version string, not a table; "
+            'the version tables are [versions.<key>] ("default" plus one per pin)'
         )
     validate.table_fields(
         path, GNB_TOML, data,
@@ -178,50 +165,56 @@ def load_package(root: Path) -> Recipe:
         raise GnbError(f"{path}: [versions] must be a table")
     if "default" not in raw:
         raise GnbError(f"{path}: [versions.default] is required")
-    versions = {}
-    for key, table in raw.items():
-        version_where = "versions.default" if key == "default" else f'versions."{key}"'
-        where = f"[{version_where}]"
-        validate.table_fields(
-            path, where, table,
-            {"url", "exports", "hash", "entry", "deps", "configs", "options", "scripts",
-             "platform"},
-        )
-        exports = (  # None: unset here, resolution falls back to default
-            validate.exports(path, "exports", table["exports"]) if "exports" in table else None
-        )
-        deps = (
-            _load_dependencies(path, f"{version_where}.deps", table["deps"])
-            if "deps" in table else None
-        )
-        # url may be empty: a host's `platform` entry can supply it (checked at selection)
-        versions[key] = RecipeVersion(
-            url=str(table.get("url", "")),
-            hash=str(table.get("hash", "")),
-            exports=exports,
-            entry=str(table.get("entry", "")),
-            deps=deps,
-            configs=(
-                validate.configs(path, f"{where}.configs", table["configs"])
-                if "configs" in table else None
-            ),
-            options=(
-                validate.declared_options(path, f"{where}.options", table["options"])
-                if "options" in table else None
-            ),
-            scripts=(
-                validate.paths(path, f"{where}.scripts", table["scripts"])
-                if "scripts" in table else None
-            ),
-            platform=(
-                validate.version_platforms(path, f"{where}.platform", table["platform"])
-                if "platform" in table else None
-            ),
-        )
+    versions = {
+        key: _load_version(path, key, table)
+        for key, table in raw.items()
+    }
     return Recipe(
         name=name, kind=kind, versions=versions,
         version=data.get("version", ""), repos=repos,
         description=data.get("description", ""), license=data.get("license", ""),
+    )
+
+
+def _load_version(path: Path, key: str, table: dict) -> RecipeVersion:
+    """One [versions.<key>] table; fields left unset here fall back to `default`
+    at selection time."""
+    version_where = "versions.default" if key == "default" else f'versions."{key}"'
+    where = f"[{version_where}]"
+    validate.table_fields(
+        path, where, table,
+        {"url", "exports", "hash", "entry", "deps", "configs", "options", "scripts",
+         "platform"},
+    )
+    return RecipeVersion(
+        url=str(table.get("url", "")),
+        hash=str(table.get("hash", "")),
+        # None: unset here, resolution falls back to default
+        exports=(
+            validate.exports(path, "exports", table["exports"]) if "exports" in table else None
+        ),
+        deps=(
+            _load_dependencies(path, f"{version_where}.deps", table["deps"])
+            if "deps" in table else None
+        ),
+        # url may be empty: a host's `platform` entry can supply it (checked at selection)
+        entry=str(table.get("entry", "")),
+        configs=(
+            validate.configs(path, f"{where}.configs", table["configs"])
+            if "configs" in table else None
+        ),
+        options=(
+            validate.declared_options(path, f"{where}.options", table["options"])
+            if "options" in table else None
+        ),
+        scripts=(
+            validate.paths(path, f"{where}.scripts", table["scripts"])
+            if "scripts" in table else None
+        ),
+        platform=(
+            validate.version_platforms(path, f"{where}.platform", table["platform"])
+            if "platform" in table else None
+        ),
     )
 
 

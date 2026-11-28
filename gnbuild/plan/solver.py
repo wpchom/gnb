@@ -117,13 +117,8 @@ def _check_option(name, key, value, first, origin, first_origin):
         return
     if isinstance(value, list) or isinstance(first, list):
         return  # lists merge as a union
-    if type(value) is not type(first):  # bool is an int in Python: True would equal 1
-        raise GnbError(
-            f"package {name!r}: option {key!r} conflict: {value!r} (from {origin}) "
-            f"and {first!r} (from {first_origin}); the profile's "
-            "[packages.override.<name>] decides one"
-        )
-    if value is not first and value != first:
+    same_kind = type(value) is type(first)  # bool is an int in Python: True would equal 1
+    if not same_kind or value != first:
         raise GnbError(
             f"package {name!r}: option {key!r} conflict: {value!r} (from {origin}) "
             f"and {first!r} (from {first_origin}); the profile's "

@@ -127,24 +127,29 @@ class ExternalBackend(BuildBackend):
         wanted = self.state()
         if previous and {k: previous.get(k) for k in wanted} != wanted:
             log.debug(f"{name}: toolchain changed, starting from an empty build directory")
-            if node.is_project:
-                # the project's build directory is the output directory itself, which
-                # also holds the plan files and the packages' own builds: only what the
-                # project's `gn gen` produced is cleared (it writes all of it again)
-                for name_ in GN_PROJECT_PRODUCTS:
-                    product = build / name_
-                    if product.is_dir() and not product.is_symlink():
-                        shutil.rmtree(product)
-                    elif product.exists() or product.is_symlink():
-                        product.unlink()
-            else:
-                shutil.rmtree(build)
+            self._clear_build_directory(node, build)
             previous = {}
         build.mkdir(parents=True, exist_ok=True)
         self._interfaces.pop(name, None)
         self._cps.pop(name, None)
         self._run_configure(name, node, previous, configs)
         utils.atomic_write(state_file, json.dumps({**wanted, **self.extra_state(node)}) + "\n")
+
+
+    def _clear_build_directory(self, node: PackageNode, build: Path) -> None:
+        """Empty the build directory for a configure from scratch. The project's is
+        the output directory itself, which also holds the plan files and the
+        packages' own builds: only what its `gn gen` produced is cleared (it
+        writes all of it again)."""
+        if not node.is_project:
+            shutil.rmtree(build)
+            return
+        for product in GN_PROJECT_PRODUCTS:
+            path = build / product
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            elif path.exists() or path.is_symlink():
+                path.unlink()
 
     def extra_state(self, node: PackageNode) -> dict:
         """More state to remember for the next configure (e.g. the option keys that were set)."""

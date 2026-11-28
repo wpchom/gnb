@@ -1,5 +1,4 @@
 include gnb
 include README_CN.md
-include UPDATE.adoc
 graft gnbuild
 global-exclude *.pyc *.pyo

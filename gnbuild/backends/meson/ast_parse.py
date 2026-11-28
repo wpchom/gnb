@@ -167,6 +167,16 @@ def _dependency_variables(call: dict) -> list[str]:
     return []
 
 
+
+class _ComputedValue(Exception):
+    """A dependency object computes a keyword instead of spelling it out."""
+
+    def __init__(self, target: str, dep_name: str, key: str, where: str) -> None:
+        super().__init__(f"dependency {dep_name!r} computes {key}")
+        self.target = target
+        self.where = where
+
+
 def _interface_of(
     target: str, dep_names: list[str], assignments: dict, root: Path, where: str
 ) -> dict[str, list[str]] | None:
@@ -174,32 +184,51 @@ def _interface_of(
     None when the library names no dependency (nothing to collect: the recipe's
     `exports` is the interface) or any of them holds something no literal can
     express."""
-    interface = {key: [] for key in ("include_dirs", "defines", "cflags", "ldflags", "libs")}
     if not dep_names:
         return None
+    interface = {key: [] for key in ("include_dirs", "defines", "cflags", "ldflags", "libs")}
     for dep_name in dep_names:
-        call = assignments.get(dep_name)
-        if call is None or call.get("name") != "declare_dependency":
+        kwargs = _dependency_kwargs(dep_name, assignments)
+        if kwargs is None:
             return None  # a dependency gnb does not know: a system one or computed
-        for kwarg in (call.get("args") or {}).get("kwargs") or []:
-            key = kwarg.get("key", {}).get("value")
-            values = _literals(kwarg.get("val"), assignments)
-            if values is None:
-                log.debug(f"{where}: {target}: dependency {dep_name!r} computes {key}")
-                return None
-            if key == "include_directories":
-                directories = [
-                    value if value.startswith("/") else str(root / value) for value in values
-                ]
-                interface["include_dirs"] += directories
-            elif key == "compile_args":
-                interface["cflags"] += values
-                interface["defines"] += [value[2:] for value in values if value.startswith("-D")]
-            elif key == "link_args":
-                interface["ldflags"] += values
-            elif key == "libraries":
-                interface["libs"] += values
+        try:
+            for kwarg in kwargs:
+                _apply_kwarg(interface, kwarg, assignments, root, target, dep_name, where)
+        except _ComputedValue as computed:
+            log.debug(f"{where}: {target}: {computed}")
+            return None
     return interface
+
+
+def _dependency_kwargs(dep_name: str, assignments: dict) -> list | None:
+    """The keyword arguments of the `declare_dependency` call `dep_name` names, or
+    None when it is not one gnb collected."""
+    call = assignments.get(dep_name)
+    if call is None or call.get("name") != "declare_dependency":
+        return None
+    return (call.get("args") or {}).get("kwargs") or []
+
+
+def _apply_kwarg(
+    interface: dict, kwarg: dict, assignments: dict, root: Path,
+    target: str, dep_name: str, where: str,
+) -> None:
+    """Fold one dependency-object keyword into the interface being collected."""
+    key = kwarg.get("key", {}).get("value")
+    values = _literals(kwarg.get("val"), assignments)
+    if values is None:
+        raise _ComputedValue(target, dep_name, key, where)
+    if key == "include_directories":
+        interface["include_dirs"] += [
+            value if value.startswith("/") else str(root / value) for value in values
+        ]
+    elif key == "compile_args":
+        interface["cflags"] += values
+        interface["defines"] += [value[2:] for value in values if value.startswith("-D")]
+    elif key == "link_args":
+        interface["ldflags"] += values
+    elif key == "libraries":
+        interface["libs"] += values
 
 
 def _literals(node: dict, assignments: dict) -> list[str] | None:
