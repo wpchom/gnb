@@ -4,7 +4,7 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import ClassVar
 
-from .. import GnbError, utils
+from .. import GnbError
 from . import validate
 from .inputs import Project
 from .target import Target
@@ -69,6 +69,7 @@ class ProfileNode(_Node):
 
     @property
     def cross(self) -> bool:
+        """Whether the profile builds for another machine than this one."""
         return self.target.cross
 
 

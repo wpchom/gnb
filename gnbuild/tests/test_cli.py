@@ -72,6 +72,18 @@ class TestEntryPoint:
         assert gnbuild.main(["slow"], commands=[Slow()]) == 130
         assert capsys.readouterr().err == "gnb: error: interrupted\n"
 
+    def test_a_reader_closing_stdout_is_not_a_traceback(self, work):
+        for name in ("alpha", "beta", "gamma"):
+            (work / ".gnb" / "packages" / name / "1.0.0").mkdir(parents=True)
+        process = subprocess.Popen(
+            [sys.executable, "-B", str(ROOT / "gnb"), "package", "list"],
+            cwd=work, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        process.stdout.close()  # what `| head -1` does once it has its line
+        err = process.stderr.read()
+        assert process.wait() == 2
+        assert "BrokenPipe" not in err and "Traceback" not in err
+
     def test_launcher_script_runs(self, tmp_path):
         result = subprocess.run(
             [sys.executable, "-B", str(ROOT / "gnb"), "--version"], capture_output=True, text=True
@@ -169,9 +181,15 @@ class TestConfig:
         assert "  downloader " in loud and "  extracting " in loud
 
     def test_verbose_summarises_the_plan(self, capsys, work, project):
-        _, out, _ = gnb(capsys, "config", "out", "-b", str(project), "--skip", "-v")
-        assert "package  lib@1.0.0 kind=source backend=cmake" in out
-        assert "package  loc@1.0.0" in out
+        _, _, err = gnb(capsys, "config", "out", "-b", str(project), "--skip", "-v")
+        assert "package  lib@1.0.0 kind=source backend=cmake" in err
+        assert "package  loc@1.0.0" in err
+
+    def test_the_plan_summary_never_reaches_stdout(self, capsys, work, project):
+        quiet = gnb(capsys, "config", "out", "-b", str(project), "--skip")[1]
+        loud = gnb(capsys, "config", "out", "-b", str(project), "--skip", "-v")[1]
+        assert loud == quiet  # stdout carries results only, whatever -v says
+        assert "package  lib@1.0.0" not in loud
 
     def test_overrides_apply_to_the_project(self, capsys, work, project):
         code, _, _ = gnb(
@@ -187,6 +205,11 @@ class TestConfig:
         with pytest.raises(SystemExit) as exit_:
             gnbuild.main(["config", "out", "-b", str(project), flag, value])
         assert exit_.value.code == 2
+
+    def test_an_unreadable_input_file_is_a_clean_error(self, capsys, work, project):
+        code, _, err = gnb(capsys, "config", "out", "-b", str(project), "-p", str(work))
+        assert code == 2 and err.startswith("gnb: error: ")
+        assert "Is a directory" in err and "Traceback" not in err
 
     def test_unknown_profile_is_a_clean_error(self, capsys, work, project):
         code, _, err = gnb(capsys, "config", "out", "-b", str(project), "-p", "nope.toml")
@@ -345,6 +368,14 @@ class TestPackage:
     def test_constraints_are_not_accepted_when_deleting(self, capsys, cached):
         assert gnb(capsys, "p", "clean", "lib", "^1")[0] == 2
         assert (cached / "packages" / "lib" / "1.0.0").is_dir()
+
+    @pytest.mark.parametrize("version", [".", ".."])
+    def test_a_version_that_names_a_directory_above_is_refused(self, capsys, cached, version):
+        (cached / "packages" / "other" / "1.0.0").mkdir(parents=True)
+        code, _, err = gnb(capsys, "p", "clean", "lib", version)
+        assert code == 2 and "not found in" in err
+        assert (cached / "packages" / "lib" / "1.0.0").is_dir()
+        assert (cached / "packages" / "other" / "1.0.0").is_dir()
 
     def test_package_names_cannot_escape_the_cache(self, capsys, work, cached):
         (work / "victim").mkdir()

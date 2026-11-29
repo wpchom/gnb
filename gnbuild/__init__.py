@@ -52,4 +52,7 @@ def main(argv: list[str] | None = None, commands: Sequence | None = None) -> int
     except KeyboardInterrupt:
         log.error("interrupted")
         return 130  # the shell's status for SIGINT
+    except BrokenPipeError:
+        # a reader (`head`, `grep -q`) closed the pipe: stop quietly with a failure status
+        return 2
     return 0

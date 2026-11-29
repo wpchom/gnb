@@ -257,6 +257,26 @@ class TestCMake:
         assert code == 0 and "configuring calc (cmake)" in err
         assert program(work / "out") == "25"
 
+    def test_build_with_clean_flag_rewrites_what_the_plan_says(self, capsys, work):
+        # `-c` replans: a package the new plan adds gets its info.gni like `config` writes it
+        project = write_native_project(
+            work / "app",
+            {"calc": {"files": CMAKE_CALC, "entry": "CMakeLists.txt"}}, CALC_MAIN,
+        )
+        gnb(capsys, "config", "out", "-b", project)  # configure: `-c` checks it is configured
+        # a second `calc` recipe the plan will move to, with an option the first lacks
+        write_recipe(project / "extra", "calc", {"1.0.0": ""}, url="src", entry="CMakeLists.txt")
+        (project / "extra" / "c" / "calc" / "src").mkdir()
+        (project / "extra" / "c" / "calc" / "src" / "CMakeLists.txt").write_text("")
+        file = project / "gnb.toml"
+        file.write_text(
+            file.read_text().replace('repos = ["packages"]', 'repos = ["packages", "extra"]')
+            + "options = { OPT = 1 }\n"
+        )
+        assert gnb(capsys, "build", work / "out", "-c")[0] == 0
+        info = (work / "out" / "packages" / "calc" / "info.gni").read_text()
+        assert 'name = "calc"' in info and '["OPT", 1]' in info
+
     def test_changing_the_toolchain_starts_from_a_clean_build_directory(self, capsys, work):
         project = cmake_project(work)
         gnb(capsys, "config", "out", "-b", project)

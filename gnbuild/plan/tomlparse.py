@@ -111,6 +111,8 @@ def _read(path: Path) -> dict:
             return tomllib.load(f)
     except FileNotFoundError as e:
         raise GnbError(f"{path}: file not found") from e
+    except OSError as e:  # unreadable, a directory, a bad link: never a traceback
+        raise GnbError(f"{path}: {e.strerror or e}") from e
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
         raise GnbError(f"{path}: {e}") from e
 

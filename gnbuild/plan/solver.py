@@ -8,7 +8,7 @@ from typing import NamedTuple
 from .. import GnbError, log, utils
 from ..package import sources
 from ..package.cache import Cache
-from . import inputs, nodes, recipes, semver, tomlparse
+from . import inputs, recipes, semver, tomlparse
 from .inputs import Dependency, Profile, Project, Recipe
 from .nodes import PackageNode
 
@@ -19,23 +19,29 @@ class LocatedRecipe(NamedTuple):
 
 
 def _dependency_order(graph):
-    order, active, complete = [], [], set()
-
-    def visit(name):
-        if name in active:
-            chain = " -> ".join([*active[active.index(name):], name])
-            raise GnbError(f"package dependency cycle: {chain}")
-        if name in complete:
-            return
-        active.append(name)
-        for child in graph.get(name, []):
-            visit(child)
-        active.pop()
-        complete.add(name)
-        order.append(name)
-
-    for name in sorted(graph):
-        visit(name)
+    """Dependency-first order of the names in `graph`; an explicit stack, so a deep chain
+    does not hit the interpreter's recursion limit."""
+    order, complete = [], set()
+    for start in sorted(graph):
+        if start in complete:
+            continue
+        active, stack = [start], [(start, iter(graph.get(start, [])))]
+        while stack:
+            name, children = stack[-1]
+            for child in children:
+                if child in active:
+                    chain = " -> ".join([*active[active.index(child):], child])
+                    raise GnbError(f"package dependency cycle: {chain}")
+                if child in complete:
+                    continue
+                active.append(child)
+                stack.append((child, iter(graph.get(child, []))))
+                break
+            else:
+                stack.pop()
+                active.pop()
+                complete.add(name)
+                order.append(name)
     return order
 
 def _merge_configs(profile, recipe, requests, overlay):
@@ -165,6 +171,16 @@ class Solver:
         # package -> version the earlier plan chose, preferred while the constraints allow it
         self.previous = previous or {}
         self.located: dict[str, LocatedRecipe] = {}
+        # (name, version key) -> why `pin_version` refuses that key; asked once
+        self._refused: dict[tuple[str, str], GnbError] = {}
+        # (name, version key) -> the pinned RecipeVersion, so one pin is built once
+        self._pinned: dict[tuple[str, str], object] = {}
+        # (name, constraint spec) -> (candidate keys or the refusal): a recipe's versions do
+        # not change during one solve, so each constraint set is asked once
+        self._candidates_cache: dict[tuple[str, tuple[str, ...]], list[str]] = {}
+        # package -> (the selected recipe object, its dependency requests): a package's own
+        # table is read once, however many search branches reach it
+        self._children_cache: dict[str, tuple] = {}
         # the project node's configs/options: the profile's and gnb.toml's with the
         # overrides on top, expanded the way ProjectNode.from_inputs does
         values = {"project_dir": str(self.root), "srcdir": str(self.root),
@@ -179,7 +195,7 @@ class Solver:
     def solve(self) -> tuple[dict[str, PackageNode], list[str]]:
         """Return the selected packages by name and their dependency-first order; the
         project itself is the last one, synthesized as the source package GN builds."""
-        chosen, requests, graph, order = self._search({})
+        chosen, requests, graph, order = self._search()
         for name in order:
             log.debug(
                 f"selected {name}@{chosen[name].version}  wanted "
@@ -254,6 +270,8 @@ class Solver:
         return roots
 
     def _closure(self, chosen):
+        """The requests every reachable package receives (who asked, with what constraint)
+        and the dependency graph of the selected ones."""
         queue = deque((name, dep, origin, None) for name, dep, origin in self._roots())
         requests, graph = {}, {}
         expanded = set()
@@ -263,15 +281,26 @@ class Solver:
             if name not in chosen or name in expanded:
                 continue
             expanded.add(name)
-            selected = chosen[name]
-            graph[name] = sorted(selected.deps or {})
-            for child, req in sorted((selected.deps or {}).items()):
-                origin = (
-                    f"package {name}@{selected.version} "
-                    f"{self.located[name].directory / tomlparse.GNB_TOML} [deps.{child}]"
-                )
-                queue.append((child, req, origin, name))
+            children = self._children(name, chosen[name])
+            graph[name] = sorted(children)
+            queue.extend(children.values())
         return requests, graph
+
+    def _children(self, name, selected):
+        """{child: (child, request, origin, name)} for one selected package: its own table,
+        read once (the selected recipe object identifies the cache entry)."""
+        cached = self._children_cache.get(name)
+        if cached is None or cached[0] is not selected:
+            prefix = (
+                f"package {name}@{selected.version} "
+                f"{self.located[name].directory / tomlparse.GNB_TOML} [deps."
+            )
+            children = {
+                child: (child, request, f"{prefix}{child}]", name)
+                for child, request in sorted((selected.deps or {}).items())
+            }
+            cached = self._children_cache[name] = (selected, children)
+        return cached[1]
 
     def _constraints(self, name, entries) -> list[tuple[str, str]]:
         """What is asked of package `name`: (version constraint, who asked) pairs."""
@@ -285,8 +314,14 @@ class Solver:
         return result
 
     def _candidates(self, name, entries):
-        recipe = self._locate_recipe(name, entries).recipe
+        """The versions satisfying every request; asked once per constraint set, which the
+        search revisits on every branch that reaches the same package."""
         wanted = self._constraints(name, entries)
+        cache_key = (name, tuple(spec for spec, _ in wanted))
+        cached = self._candidates_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        recipe = self._locate_recipe(name, entries).recipe
         try:
             rules = [semver.parse_constraint(spec) for spec, _ in wanted]
             keys = sorted((key for key in recipe.versions if key != "default"), reverse=True)
@@ -302,9 +337,45 @@ class Solver:
                 f"package {name!r}: no version satisfies {origins}; "
                 f"available: {', '.join(sorted(recipe.versions.keys() - {'default'}))}"
             )
+        self._candidates_cache[cache_key] = matching
         return matching
 
-    def _search(self, chosen):
+    def _search(self):
+        """Depth-first over the pins, on an explicit stack: a path that fails (a rejected
+        candidate, a cycle, a broken constraint) pops back to the nearest package with a
+        candidate left, so a deep chain never exhausts the interpreter's recursion."""
+        chosen: dict = {}
+        # one per pinned package: [name, its remaining candidates, recipe, the pin, last error]
+        frames: list[list] = []
+        pending = None  # why the deepest path died; None: it is alive
+        while True:
+            if pending is None:
+                try:
+                    step, solution = self._inspect(chosen)
+                except GnbError as error:
+                    pending = error
+                else:
+                    if solution is not None:
+                        return solution
+                    frames.append([step[0], iter(step[1]), step[2], None, None])
+                    if self._pin(chosen, frames[-1]):
+                        continue
+                    pending = frames[-1][4]
+            while frames:  # the path died: next candidate of the deepest choice
+                frame = frames[-1]
+                if frame[3] is not None:  # it had pinned one, and it led nowhere
+                    log.debug(f"{frame[0]}@{frame[3]} rejected: {pending}")
+                    chosen.pop(frame[0])
+                if self._pin(chosen, frame):
+                    pending = None
+                    break
+                frames.pop()  # out of candidates: the failure below it stands
+            if pending is not None:
+                raise pending
+
+    def _inspect(self, chosen):
+        """The finished `(chosen, requests, graph, order)`, or the next package to pin
+        `(name, its candidates, its recipe)`; raises when this partial choice is dead."""
         requests, graph = self._closure(chosen)
         for name in sorted(requests):
             if name not in chosen:
@@ -325,18 +396,47 @@ class Solver:
             raise GnbError(f"{error}; selected recipes: {origins}") from error
         unresolved = sorted(requests.keys() - chosen.keys())
         if not unresolved:
-            return chosen, requests, graph, order
+            return None, (chosen, requests, graph, order)
         name = unresolved[0]
         recipe = self._locate_recipe(name, requests[name]).recipe
-        last_error = None
-        for key in self._preferred(name, self._candidates(name, requests[name])):
-            try:
-                pinned = inputs.pin_version(recipe, key, self.profile.target)
-                return self._search({**chosen, name: pinned})
-            except GnbError as error:
-                log.debug(f"{name}@{key} rejected: {error}")
-                last_error = error
-        raise last_error
+        return (name, self._preferred(name, self._candidates(name, requests[name])), recipe), None
+
+    def _pin(self, chosen, frame) -> bool:
+        """Pin `frame`'s next candidate into `chosen`; False when it has none left (the why of
+        the last pin that was refused is kept on the frame, for the eventual error)."""
+        name, candidates, recipe, _, _ = frame
+        for key in candidates:
+            pinned = self._pin_version(name, key, recipe)
+            if isinstance(pinned, GnbError):
+                log.debug(f"{name}@{key} rejected: {pinned}")
+                frame[4] = pinned
+                continue
+            chosen[name] = pinned
+            frame[3] = key
+            return True
+        return False
+
+    def _pin_version(self, name, key, recipe):
+        """The `RecipeVersion` of one pin, or the GnbError that refuses it; one of each.
+
+        shortcut: a rejected candidate is only rejected for itself, so a dead branch is
+        re-explored through every combination of pins above it (2^n on a graph where each
+        level offers two versions and the leaf is broken). At the depth real dependency
+        trees reach, and with the per-candidate pins cached, that stays fast; give the
+        solver a failure memo keyed by the failing subtree if that ever stops holding."""
+        refused = self._refused.get((name, key))
+        if refused is not None:
+            return refused
+        cached = self._pinned.get((name, key))
+        if cached is not None:
+            return cached
+        try:
+            pinned = inputs.pin_version(recipe, key, self.profile.target)
+        except GnbError as error:  # an unusable pin is one more rejected candidate
+            self._refused[(name, key)] = error
+            return error
+        self._pinned[(name, key)] = pinned
+        return pinned
 
     def _preferred(self, name, candidates):
         """The candidates with the version of the earlier plan first; one that no longer

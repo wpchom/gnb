@@ -47,6 +47,16 @@ class TestChannels:
         log.info("b")
         assert out.flushes >= 1 and err.flushes >= 1
 
+    def test_a_vanished_stderr_is_not_an_error(self, streams, monkeypatch):
+        out, err = streams()
+
+        def gone(text, file=None, flush=False):
+            raise OSError(9, "Bad file descriptor")  # what a closed fd 2 raises
+
+        monkeypatch.setattr("builtins.print", gone)
+        log.error("broken")  # nothing to report to, and nothing to crash on
+        assert err.getvalue() == ""
+
     def test_levels_and_prefixes(self, streams):
         _, err = streams()
         log.warn("careful")
@@ -163,6 +173,46 @@ class TestColor:
         assert lines[1] == "\033[1;31mgnb: error: \033[0me"
         assert lines[2] == "\033[2m  $ cmd\033[0m"
         assert lines[3] == "\033[1;36m[build]\033[0m 1.0s"
+
+    @pytest.mark.parametrize(
+        "label, code",
+        [
+            ("fetching lvgl (archive)", "1;34"),   # blue
+            ("configuring lvgl (cmake)", "1;35"),  # magenta
+            ("building lvgl (cmake)", "1;36"),     # cyan
+            ("cleaning lvgl (cmake)", "1;33"),     # yellow
+        ],
+    )
+    def test_every_phase_has_its_own_colour(self, terminal, label, code):
+        terminal = terminal()
+        log.configure(True)
+        with log.progress(label):
+            pass
+        assert terminal.getvalue() == (
+            f"\033[{code}m{label}\033[0m\n"
+            f"\033[{code}m{label}\033[0m \033[32m✓\033[0m\n"
+        )
+
+    def test_a_commands_tag_is_coloured_like_its_steps(self, terminal):
+        terminal = terminal()
+        log.configure(True)
+        for name in ("fetch", "configure", "build", "clean"):
+            log.info(log.tag(name))
+        assert terminal.getvalue().splitlines() == [
+            "\033[1;34m[fetch]\033[0m",
+            "\033[1;35m[configure]\033[0m",
+            "\033[1;36m[build]\033[0m",
+            "\033[1;33m[clean]\033[0m",
+        ]
+
+    def test_an_unknown_step_keeps_the_plain_stage_colour(self, terminal):
+        terminal = terminal()
+        log.configure(True)
+        with log.progress("linking x"):
+            pass
+        assert terminal.getvalue().startswith("\033[1;36mlinking x\033[0m\n")
+        assert log.step_style("linking x") == "stage"
+        assert log.step_style("[build]") == "stage"  # a tag is looked up by name, not brackets
 
     def test_no_colour_when_asked_or_not_on_a_terminal(self, terminal, monkeypatch, streams):
         terminal()

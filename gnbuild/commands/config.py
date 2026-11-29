@@ -23,19 +23,21 @@ def _setting(text: str) -> tuple[str, object]:
 
 def _describe(plan: Plan) -> None:
     profile, project = plan.profile, plan.project
-    log.result(f"profile  {profile.name} ({profile.path}) toolchain={profile.toolchain.name}")
-    log.result(f"project  {project.name or '(unnamed)'} {project.version} root={project.root}")
+    log.debug(f"profile  {profile.name} ({profile.path}) toolchain={profile.toolchain.name}")
+    log.debug(f"project  {project.name or '(unnamed)'} {project.version} root={project.root}")
     for name in plan.order:  # the project itself is the last: its configs/options show here too
         package = plan.packages[name]
-        log.result(
+        # a plan report, not a result: stdout carries what a script captures, and -v
+        # must not change that
+        log.debug(
             f"package  {name}@{package.version} kind={package.kind} "
             f"backend={package.backend()} deps={package.deps}"
         )
         if package.license:
-            log.result(f"  license: {package.license}")
-        log.result(f"  source: {package.root}")
-        log.result(f"  configs: {package.configs}")
-        log.result(f"  options: {package.options}")
+            log.debug(f"  license: {package.license}")
+        log.debug(f"  source: {package.root}")
+        log.debug(f"  configs: {package.configs}")
+        log.debug(f"  options: {package.options}")
 
 
 class ConfigCommand(Command):

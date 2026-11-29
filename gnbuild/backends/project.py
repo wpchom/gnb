@@ -38,12 +38,6 @@ BACKENDS = {
 CPS_IN_PYTHON = ("gn", "prebuilt", "meson")
 
 
-BACKENDS = {
-    "gn": GNBackend, "cmake": CMakeBackend, "meson": MesonBackend,
-    "prebuilt": PrebuiltBackend,
-}
-
-
 def _uses_tools(method):
     """Run an `OutputDir` method with its binary packages on PATH."""
 

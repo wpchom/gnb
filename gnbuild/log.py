@@ -7,35 +7,61 @@
     stage(label)     the heading of a step whose tool prints its own progress
     tag(name)        `[name]`, for the closing line of a command
 
-gnb's own lines are colored on a terminal so that they stand out from the tools' output;
-`NO_COLOR` turns the colors off.
+gnb's own lines are colored on a terminal so that they stand out from the tools' output,
+and each kind of step has a color of its own (fetching blue, configuring magenta, building
+cyan, cleaning yellow): in a long run the phases are told apart at a glance, and the closing
+`[build]`/`[clean]` line is colored like the steps it closes. `NO_COLOR` turns colors off.
 
 The messages are ordinary `logging` records on the "gnb" logger, so embedding programs
 can attach their own handlers. The stderr handler looks the stream up at emit time.
 """
 
 import contextlib
+import io
 import itertools
 import logging
 import os
 import sys
 import threading
 
-STYLES = {"stage": "1;36", "ok": "32", "fail": "31", "warn": "1;33", "error": "1;31", "dim": "2"}
+STYLES = {
+    "stage": "1;36", "ok": "32", "fail": "31", "warn": "1;33", "error": "1;31", "dim": "2",
+    "fetch": "1;34", "configure": "1;35", "build": "1;36", "clean": "1;33",
+}
+# one color per phase, under both the word its steps start with and the tag its command
+# closes with: `configuring lvgl (cmake)` and `[build] 1.2s` are colored as their phase
+STEP_STYLES = {"fetching": "fetch", "fetch": "fetch", "configuring": "configure",
+               "configure": "configure", "building": "build", "build": "build",
+               "cleaning": "clean", "clean": "clean"}
 
 logger = logging.getLogger("gnb")
 info, debug, warn, error = logger.info, logger.debug, logger.warning, logger.error
+
+# where a message goes when the process has no stderr at all (fd 2 closed, so Python made
+# sys.stderr None): diagnostics are best effort, and losing them must not crash a build
+_NOWHERE = io.StringIO()
+
+
+def stream():
+    """The stream for our own messages: sys.stderr, or a sink when there is none."""
+    return sys.stderr if sys.stderr is not None else _NOWHERE
 
 
 def use_color() -> bool:
     """Colors only on a terminal, and never when NO_COLOR is set (https://no-color.org)."""
     return (
-        sys.stderr.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
+        stream().isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
     )
 
 
 def paint(text: str, style: str) -> str:
     return f"\033[{STYLES[style]}m{text}\033[0m" if use_color() else text
+
+
+def step_style(label: str) -> str:
+    """The style of a step, by the first word of its label (`fetching mylib (archive)`,
+    `[clean]`): its own color, else the plain stage color."""
+    return STEP_STYLES.get(label.split(" ", 1)[0], "stage")
 
 
 class _Handler(logging.Handler):
@@ -51,7 +77,10 @@ class _Handler(logging.Handler):
         else:
             style = self.STYLE.get(record.levelno)
             text = (paint(prefix, style) if style else prefix) + message
-        print(text, file=sys.stderr, flush=True)
+        try:
+            print(text, file=stream(), flush=True)
+        except OSError:
+            pass  # diagnostics are best effort: a closed stderr has nowhere to put them
 
 
 if not logger.handlers:
@@ -73,13 +102,14 @@ def result(text: str = "") -> None:
 
 
 def tag(name: str) -> str:
-    return paint(f"[{name}]", "stage")
+    """`[name]` for a command's closing line, colored like the steps it closes."""
+    return paint(f"[{name}]", step_style(name))
 
 
 def stage(label: str) -> None:
     """The heading of a step that is not wrapped in `progress` because its tool shows its own
     progress (ninja's status line would fight a spinner)."""
-    info(paint(label, "stage"))
+    info(paint(label, step_style(label)))
 
 
 @contextlib.contextmanager
@@ -90,12 +120,13 @@ def progress(label: str):
     only the closing line is printed, preceded by the label itself when verbose so
     that detail lines have a heading.
     """
-    animate = sys.stderr.isatty() and not is_verbose()
+    animate = stream().isatty() and not is_verbose()
+    style = step_style(label)
     done = threading.Event()
 
     def spin() -> None:
         for frame in itertools.cycle("|/-\\"):
-            print(f"\r{paint(label, 'stage')} {frame}", end="", file=sys.stderr, flush=True)
+            print(f"\r{paint(label, style)} {frame}", end="", file=stream(), flush=True)
             if done.wait(0.1):
                 return
 
@@ -112,5 +143,5 @@ def progress(label: str):
         if thread:
             done.set()
             thread.join()
-        closing = f"{paint(label, 'stage')} {mark}"
-        print(f"\r{closing}" if animate else closing, file=sys.stderr, flush=True)
+        closing = f"{paint(label, style)} {mark}"
+        print(f"\r{closing}" if animate else closing, file=stream(), flush=True)

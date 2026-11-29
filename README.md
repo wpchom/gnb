@@ -6,7 +6,7 @@ gnb is a package build tool based on GN and Ninja: it resolves package versions 
 
 ## Requirements
 
-- Python >= 3.11 (standard library only; no `.pyc` files are generated at runtime).
+- Python >= 3.11 (standard library only; the `./gnb` launcher writes no `.pyc` files).
 - `gn` and `ninja` on `PATH`; `cmake` for CMake packages, `meson` for meson packages; a C/C++ compiler (the profile's toolchain).
 - Downloads use the first installed of `aria2c`, `curl`, `wget`, else a built-in urllib client; `git` for Git sources; `bsdtar` (optional) for extended archive formats.
 - Optional: `sccache` or `ccache`, found automatically and used as the compiler launcher.
@@ -32,7 +32,7 @@ All commands support `--help`; the top-level entry supports `--version`.
 
 Downloads are never retried: a failed download is an error at once. Partial files of resumable tools are kept, so running the command again continues them; time out on stalls, never on total time. Downloads stall-check through each tool's own idle timeout (`curl --speed-limit/--speed-time`, aria2c `--lowest-speed-limit`, wget `--read-timeout`), so a large package on a slow link still finishes. `GNB_DOWNLOADER=<name>` forces one downloader (axel only this way: it retries forever once a transfer has started, so it is never chosen automatically).
 
-Errors are printed as `gnb: error: <message>` on stderr with exit code 2; Ctrl+C exits 130. Results go to stdout, everything else to stderr. Every stage of a command is one line (`configuring X (cmake) ✓`) with a spinner on a terminal; the tools' own output is captured and printed on failure (a ninja failure from its first `FAILED:` line on). With `-v` commands and live tool output are shown. The final project build always shows ninja's own output.
+Errors are printed as `gnb: error: <message>` on stderr with exit code 2; Ctrl+C exits 130. Results go to stdout, everything else to stderr. Every stage of a command is one line (`configuring X (cmake) ✓`) with a spinner on a terminal, colored by phase (fetching blue, configuring magenta, building cyan, cleaning yellow; `NO_COLOR` turns colors off); the tools' own output is captured and printed on failure (a ninja failure from its first `FAILED:` line on). With `-v` commands and live tool output are shown. The final project build always shows ninja's own output.
 
 ## How a build is wired
 
@@ -121,16 +121,23 @@ libs = ["mylib"]               # the library targets `default` exposes (optional
 - `[versions.default.options]` declares a package's options with their default values: a boolean is `or`ed with what consumers ask (a feature, maximized), a list is unioned, anything else must be equal in every request — a conflict names the profile's `[packages.override.<name>]` as the arbiter. A profile's `[packages] strict = true` makes an undeclared option an error.
 - `exports` holds `libs`, `include_dirs`, `defines`, `cflags`, `ldflags`, `frameworks` and `system_libs` (a binary package's `bindirs`); each backend uses the keys it can and ignores the rest. These are the requirements of someone *using* the package. CMake reports them itself (through an injected export module), so a CMake recipe needs no `exports` at all; meson's are read from `declare_dependency()` in its build files, with the table as the fallback; GN packages and prebuilt libraries name their targets with `libs`.
 - `kind = "binary"` means gnb does not build the package, it only fetches it. A **tool** lists `exports.bindirs` (put on `PATH` while gnb runs); a **toolchain** is a binary package with a `toolchain.toml` beside its recipe, used by a profile with `toolchain = "@name"`. A version of a tool may carry one `platform` table per **host** (`[versions."15.3.2".platform."linux-x64"]` with `url`/`hash`), because tools ship per platform.
-- `kind = "library"` is a prebuilt library: nothing builds it — the recipe is the whole description. It names no `entry`; its `platform` table (selected by the **target** of the profile, the host when omitted) gives the files of each target:
+- `kind = "library"` is a prebuilt library: nothing builds it, so it names no `entry`. A `BUILD.gn` beside its recipe is the description (`${srcdir}`, `${pkgdir}`, `${version}` and `${project_dir}` are replaced when it is written): its `default` group says what the package exports, and a config's `libs`, `include_dirs` and `defines` say what using it takes. A per-target split goes in a `platform` table, which picks the `url`/`hash` for each `<os>-<cpu>` (the profile's **target**, the host when it builds natively):
+
+```gn
+# <recipe dir>/BUILD.gn
+config("vendor_public") {
+  include_dirs = [ "${srcdir}/include" ]
+  defines = [ "VENDOR_STATIC" ]
+  libs = [ "${srcdir}/lib/libvendor.a" ]
+}
+group("vendor") { public_configs = [ ":vendor_public" ] }
+group("default") { public_deps = [ ":vendor" ] }
+```
 
 ```toml
-[versions.default.exports]
-include_dirs = ["include"]                # relative to the source directory
-defines = ["VENDOR_STATIC"]
-system_libs = ["m"]                       # linked as -lm
-
-[versions."1.0.0".platform."linux-x64".exports]
-libs = ["lib/libvendor.a"]                # files of that target; each becomes a target
+[versions."1.0.0".platform."linux-x64"]
+url = "https://example.org/vendor-1.0.0-linux-x64.tar.gz"
+hash = "..."
 ```
 
 - A recipe may list GN files its ships as templates, `scripts = ["${pkgdir}/lvgl_image.gni"]`; `BUILDCONFIG.gn` imports each of them (dependencies first), so every `BUILD.gn` can call them without importing anything. What a template runs is the package's own business: gnb passes nothing through and checks nothing.

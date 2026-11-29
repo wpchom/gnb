@@ -6,7 +6,7 @@ gnb 是一个基于 GN 与 Ninja 的包构建工具：把包的版本解析成�
 
 ## 环境要求
 
-- Python >= 3.11（只用标准库；运行时不产生 `.pyc` 文件）。
+- Python >= 3.11（只用标准库；`./gnb` 启动器不产生 `.pyc` 文件）。
 - `PATH` 上的 `gn` 与 `ninja`；CMake 包需要 `cmake`、meson 包需要 `meson`；C/C++ 编译器（profile 的工具链）。
 - 下载用已安装者中靠前的 `aria2c`、`curl`、`wget`，都没有则用内置 urllib 客户端；Git 源码需要 `git`；扩展归档格式需要可选的 `bsdtar`。
 - 可选：`sccache` 或 `ccache`，自动发现并用作编译启动器。
@@ -32,7 +32,7 @@ gnb package list|fetch|clean|remove ...               # 别名: p
 
 下载从不重试：失败立即报错。可续传工具的部分文件保留，再次运行命令即续传；只对停滞超时、绝不限制总时长（走各工具自己的空闲超时：curl `--speed-limit/--speed-time`、aria2c `--lowest-speed-limit`、wget `--read-timeout`），慢链路上的大包仍能完成。`GNB_DOWNLOADER=<name>` 强制指定下载器（axel 只能这样用：它开传后无限重试，不会被自动选中）。
 
-错误以 `gnb: error: <message>` 输出到 stderr、退出码 2；Ctrl+C 退出码 130。结果走 stdout，其余走 stderr。命令的每个阶段一行（`configuring X (cmake) ✓`），终端上有转圈；子工具输出被捕获、失败时打印（ninja 失败从第一条 `FAILED:` 起）。`-v` 显示命令与实时工具输出。最后的工程构建始终显示 ninja 自己的输出。
+错误以 `gnb: error: <message>` 输出到 stderr、退出码 2；Ctrl+C 退出码 130。结果走 stdout，其余走 stderr。命令的每个阶段一行（`configuring X (cmake) ✓`），终端上有转圈、按阶段着色（抓取蓝、配置品红、构建青、清理黄；`NO_COLOR` 关闭颜色）；子工具输出被捕获、失败时打印（ninja 失败从第一条 `FAILED:` 起）。`-v` 显示命令与实时工具输出。最后的工程构建始终显示 ninja 自己的输出。
 
 ## 构建如何接线
 
@@ -121,16 +121,23 @@ libs = ["mylib"]               # `default` 暴露的库目标（CMake 可省）
 - `[versions.default.options]` 声明包的 options 及默认值：bool 与消费者的请求取 `or`（特性最大化）、list 取并集、其余所有请求必须全等——冲突时报错指路 profile 的 `[packages.override.<name>]`。profile 的 `[packages] strict = true` 使未声明的 option 成为错误。
 - `exports` 含 `libs`、`include_dirs`、`defines`、`cflags`、`ldflags`、`frameworks` 与 `system_libs`（binary 包的 `bindirs`）；各后端用自己认识的键、忽略其余。这些是*使用*该包的要求。CMake 自己报告（经注入的导出模块），CMake 配方可以完全不写 `exports`；meson 的从其构建文件的 `declare_dependency()` 字面量读取、表是回退；GN 包与预编译库用 `libs` 报目标名。
 - `kind = "binary"` 表示 gnb 不构建该包、只获取。**工具**列 `exports.bindirs`（gnb 运行期间置于 `PATH`）；**工具链**是配方旁带 `toolchain.toml` 的 binary 包，由 profile 的 `toolchain = "@name"` 使用。工具的版本可按**宿主**带 `platform` 表（`[versions."15.3.2".platform."linux-x64"]` 含 `url`/`hash`），工具按平台分发。
-- `kind = "library"` 是预编译库：没有任何构建——配方即全部描述。不写 `entry`；其 `platform` 表（按 profile 的**目标**选择，省略即本机）给出每个目标的文件：
+- `kind = "library"` 是预编译库：没有任何构建，所以不写 `entry`。配方旁的 `BUILD.gn` 就是其描述（写入时替换 `${srcdir}`、`${pkgdir}`、`${version}`、`${project_dir}`）：它的 `default` 组声明包导出什么，config 里的 `libs`、`include_dirs`、`defines` 声明使用它需要什么。按目标区分时放进 `platform` 表，为每个 `<os>-<cpu>`（按 profile 的**目标**，本机构建时按本机）选 `url`/`hash`：
+
+```gn
+# <配方目录>/BUILD.gn
+config("vendor_public") {
+  include_dirs = [ "${srcdir}/include" ]
+  defines = [ "VENDOR_STATIC" ]
+  libs = [ "${srcdir}/lib/libvendor.a" ]
+}
+group("vendor") { public_configs = [ ":vendor_public" ] }
+group("default") { public_deps = [ ":vendor" ] }
+```
 
 ```toml
-[versions.default.exports]
-include_dirs = ["include"]                # 相对源码目录
-defines = ["VENDOR_STATIC"]
-system_libs = ["m"]                       # 链接为 -lm
-
-[versions."1.0.0".platform."linux-x64".exports]
-libs = ["lib/libvendor.a"]                # 该目标的文件；各成一个目标
+[versions."1.0.0".platform."linux-x64"]
+url = "https://example.org/vendor-1.0.0-linux-x64.tar.gz"
+hash = "..."
 ```
 
 - 配方可列出随包分发的 GN 模板文件 `scripts = ["${pkgdir}/lvgl_image.gni"]`；`BUILDCONFIG.gn` 逐个 import（依赖优先），所有 `BUILD.gn` 无需 import 即可调用。模板运行什么完全是包自己的事：gnb 不传递、不检查。

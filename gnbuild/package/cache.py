@@ -90,6 +90,13 @@ class Cache:
         if not root.is_dir():
             raise GnbError(f"package {name!r} not found in {root.parent}")
         cached = [unquote(path.name) for path in Cache.subdirectories(root)]
+        # a version becomes a directory name: `.` and `..` would name the package directory
+        # itself or its parent, and the wrong one would be deleted below
+        if not all_versions and version in (".", ".."):
+            raise GnbError(
+                f"{name} {version} not found in {root} "
+                f"(cached: {', '.join(cached) or 'none'})"
+            )
         if all_versions and version:
             raise GnbError(f"{action} {name}: give a version or --all, not both")
         if not all_versions and not version:

@@ -254,11 +254,3 @@ class GNBackend(ExternalBackend):
             ninja = backends.require_tool("ninja")
             utils.run_command([ninja, "-C", node.builddir, "build.ninja"], name)
 
-    # ---- the project side (the synthesized project package uses the package methods)
-
-    def check_script_files(self) -> None:
-        """Every script a recipe lists must exist; GN would fail later without the package."""
-        for name, node in self.plan.packages.items():
-            for item in node.scripts:
-                if not Path(item).is_file():
-                    raise GnbError(f"package {name!r}: script not found: {item}")

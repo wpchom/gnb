@@ -39,6 +39,7 @@ class BuildCommand(Command):
         plan = plan.replan()  # before the clean: an invalid input must not cost a build
         old.clean()
         plan.write()
+        OutputDir(plan).write_package_info()  # what GN asks about the packages, now
         plan.fetch_sources()
         output = OutputDir(plan, previous)
         output.configure()

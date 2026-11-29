@@ -2,6 +2,7 @@ import pytest
 
 from gnbuild import GnbError
 from gnbuild.plan import Plan
+from gnbuild.plan.solver import _dependency_order
 
 from .conftest import write_project, write_recipe
 
@@ -201,3 +202,23 @@ def test_verbose_logs_the_selection_and_rejected_candidates(world, capsys):
         assert line in err
     # who asked for what: the project and package a both ask for c
     assert "'^1' (from project" in err and "[deps.c]" in err and "package a@1.0.0" in err
+
+
+def test_a_dependency_order_has_no_depth_limit():
+    depth = 5000
+    graph = {f"p{i}": [f"p{i + 1}"] for i in range(depth - 1)}
+    graph[f"p{depth - 1}"] = []
+    order = _dependency_order(graph)
+    assert len(order) == depth and order[0] == f"p{depth - 1}"
+
+
+def test_a_deep_dependency_chain_is_solved(world, tmp_path):
+    """Each package depends on the next: deeper than the default recursion limit."""
+    depth = 600
+    packages = tmp_path / "app" / "packages"
+    for i in range(depth):
+        dep = f'[versions."1.0.0".deps.p{i + 1}]\n' if i + 1 < depth else ""
+        write_recipe(packages, f"p{i}", {"1.0.0": dep})
+    world.project("[deps.p0]\n")
+    plan = world.plan()
+    assert len(plan.order) == depth + 1 and plan.order[0] == f"p{depth - 1}"
