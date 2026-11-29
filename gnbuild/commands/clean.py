@@ -15,8 +15,8 @@ class CleanCommand(Command):
     help = "remove build products of a configured output directory"
 
     def add_args(self, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("out", type=Path, help="configured output directory")
+        parser.add_argument("outdir", type=Path, help="configured output directory")
 
     def run(self, args: argparse.Namespace) -> None:
-        OutputDir(Plan.load(args.out)).clean()
-        log.info(f"{log.tag('clean')} {args.out.resolve()}")
+        OutputDir(Plan.load(args.outdir)).clean()
+        log.info(f"{log.tag('clean')} {args.outdir.resolve()}")

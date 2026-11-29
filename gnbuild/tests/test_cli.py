@@ -108,7 +108,7 @@ class TestConfig:
     def test_plans_then_fetches_into_the_working_directory_cache(self, capsys, work, project):
         code, out, err = gnb(capsys, "config", "out", "-b", str(project))
         assert code == 0
-        assert out.startswith("[plan] ") and "packages=2" in out
+        assert out.startswith("[plan] ") and "packages=3" in out
         assert "fetching lib 1.0.0 (archive) ✓" in err
         plan = Plan.load(work / "out")
         assert plan.cache == str(work / ".gnb")
@@ -219,7 +219,7 @@ class TestBuild:
         write_recipe(project / "packages", "extra", {"1.0.0": ""}, url="src")
         (project / "packages" / "e" / "extra" / "src").mkdir()
         file = project / "gnb.toml"
-        file.write_text(file.read_text() + "[deps.extra]\n")
+        file.write_text(file.read_text() + "[versions.default.deps.extra]\n")
         code, _, _ = gnb(capsys, "build", "out", "-c")
         plan = Plan.load(work / "out")
         assert code == 0 and calls == ["clean", "build"]
@@ -249,7 +249,11 @@ class TestBuild:
         assert gnb(capsys, "build", "out", "-c")[0] == 0
         assert Plan.load(work / "out").packages["loc"].version == "1.0.0"  # 2.0.0 exists
         gnb_toml = root / "gnb.toml"
-        gnb_toml.write_text(gnb_toml.read_text().replace("[deps.loc]", '[deps.loc]\nversion = "2"'))
+        gnb_toml.write_text(
+            gnb_toml.read_text().replace(
+                "[versions.default.deps.loc]", '[versions.default.deps.loc]\nversion = "2"'
+            )
+        )
         assert gnb(capsys, "build", "out", "-c")[0] == 0
         assert Plan.load(work / "out").packages["loc"].version == "2.0.0"
 

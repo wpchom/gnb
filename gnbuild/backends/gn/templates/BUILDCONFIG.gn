@@ -7,15 +7,21 @@ declare_args() {
   gnb_project_profile = ""
   gnb_project_dir = ""
   gnb_output_dir = ""
-  gnb_template_dir = ""
+  gnb_builtin_dir = ""
 
   # the profile's cross-build target ("" = this host); target_os/target_cpu follow below
   gnb_target_os = ""
   gnb_target_cpu = ""
   gnb_target_triple = ""
 
-  # the toolchain style (templates/styles/<name>.gni), imported below
+  # the profile's toolchain: the style (templates/styles/<name>.gni) knows the command
+  # lines; cc, cxx, ar and the prefix name the tools; the sysroot is its own ("" = none)
   gnb_toolchain_style = ""
+  gnb_toolchain_cc = ""
+  gnb_toolchain_cxx = ""
+  gnb_toolchain_ar = ""
+  gnb_toolchain_prefix = ""
+  gnb_toolchain_sysroot = ""
 
   # compiler launcher command ("" = none)
   gnb_cc_launcher = ""
@@ -27,9 +33,8 @@ declare_args() {
 
 # What gnb knows about the plan's packages (their scripts and source directories), in the
 # file `gnb config` writes. Read here, once per `gn gen`, so no other GN file has to look at
-# it: they use this variable. The toolchain has its own file, read in `BUILD.gn` where it is
-# used.
-gnb_packages_info = read_file("${gnb_output_dir}/templates.json", "json")
+# it: they use this variable.
+gnb_packages_info = read_file("${gnb_output_dir}/packages.json", "json")
 
 # GN does not set these itself
 if (gnb_target_os != "") {
@@ -43,10 +48,10 @@ if (gnb_target_cpu != "") {
   target_cpu = host_cpu
 }
 
-import("${gnb_template_dir}/package.gni")
-import("${gnb_template_dir}/styles/${gnb_toolchain_style}.gni")
+import("${gnb_builtin_dir}/package.gni")
+import("${gnb_builtin_dir}/styles/${gnb_toolchain_style}.gni")
 
-set_default_toolchain("${gnb_template_dir}:profile_toolchain")
+set_default_toolchain("${gnb_builtin_dir}:profile_toolchain")
 
 foreach(_type,
         [
@@ -59,6 +64,6 @@ foreach(_type,
           "rust_proc_macro",
         ]) {
   set_defaults(_type) {
-    configs = [ "${gnb_template_dir}:profile_config" ]
+    configs = [ "${gnb_builtin_dir}:profile_config" ]
   }
 }

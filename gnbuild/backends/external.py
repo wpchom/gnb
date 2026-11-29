@@ -46,7 +46,7 @@ class ExternalBackend(BuildBackend):
     def _run_configure(
         self, name: str, node: PackageNode, previous: dict, configs: dict | None = None
     ) -> None:
-        """Run the build system's configure step into `node.out`.
+        """Run the build system's configure step into `node.builddir`.
 
         `previous` is the state recorded by the last configure (see `extra_state`);
         `configs` is the merged compile table the configure loop computed."""
@@ -116,7 +116,7 @@ class ExternalBackend(BuildBackend):
         loop computed (see `OutputDir._compile_configs`)."""
         if not Path(node.entry).is_file():
             raise GnbError(f"package {name!r}: {node.entry} not found")
-        build = Path(node.out)
+        build = Path(node.builddir)
         state_file = build / STATE_FILE
         previous: dict = {}
         if state_file.is_file():
@@ -168,8 +168,8 @@ class ExternalBackend(BuildBackend):
         if name not in self._cps:
             self._cps[name] = cps.read_cps(path, f"package {name!r}")
         return interface.render(
-            name, self._cps[name], self.out_dir, f"package {name!r}",
-            (Path(node.out), backends.require_tool("ninja"), RUNNER),
+            name, self._cps[name], self.outdir, f"package {name!r}",
+            (Path(node.builddir), backends.require_tool("ninja"), RUNNER),
             packages=self._deps_closure(name, node),
         )
 
@@ -198,9 +198,9 @@ class ExternalBackend(BuildBackend):
         the package's build description changed)."""
         self._interfaces.pop(name, None)
         self._cps.pop(name, None)
-        if (Path(node.out) / "build.ninja").is_file():
+        if (Path(node.builddir) / "build.ninja").is_file():
             ninja = backends.require_tool("ninja")
-            utils.run_command([ninja, "-C", node.out, "build.ninja"], name)
+            utils.run_command([ninja, "-C", node.builddir, "build.ninja"], name)
 
     def build(self, name: str, node: PackageNode, jobs: list[str]) -> None:
         """Run the package's ninja here rather than inside the GN action: ninja shows the
@@ -209,23 +209,23 @@ class ExternalBackend(BuildBackend):
         if node.is_project:
             # the project has no exports, so there are no named targets to build: its own
             # ninja builds everything (`all`)
-            command = [backends.require_tool("ninja"), "-C", node.out, *jobs]
+            command = [backends.require_tool("ninja"), "-C", node.builddir, *jobs]
             if log.is_verbose():
                 command.append("-v")
             backends.run_ninja(command, name)
             return
-        targets = interface.built_files(self.introspect(name, node), Path(node.out))
+        targets = interface.built_files(self.introspect(name, node), Path(node.builddir))
         if not targets:
             return
-        command = [backends.require_tool("ninja"), "-C", node.out, *jobs, *targets]
+        command = [backends.require_tool("ninja"), "-C", node.builddir, *jobs, *targets]
         if log.is_verbose():
             command.append("-v")
         backends.run_ninja(command, name)
 
     def clean(self, name: str, node: PackageNode) -> None:
-        if (Path(node.out) / "build.ninja").is_file():
+        if (Path(node.builddir) / "build.ninja").is_file():
             ninja = backends.require_tool("ninja")
-            utils.run_command([ninja, "-C", node.out, "-t", "clean"], name)
+            utils.run_command([ninja, "-C", node.builddir, "-t", "clean"], name)
 
     def declared_libs(self, node: PackageNode) -> list[str]:
         """The library targets the recipe lists (`exports.libs`, or a plain list); may be empty."""

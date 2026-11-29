@@ -46,7 +46,7 @@ class ConfigCommand(Command):
     help = "plan the build, fetch package sources and configure the output directory"
 
     def add_args(self, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("out", type=Path, help="output directory for build.json")
+        parser.add_argument("outdir", type=Path, help="output directory for build.json")
         parser.add_argument(
             "-b", "--projectdir", type=Path, default=Path.cwd(), help="project directory"
         )
@@ -75,17 +75,16 @@ class ConfigCommand(Command):
     def run(self, args: argparse.Namespace) -> None:
         settings, cache = read_download_settings(args), Cache.default_root(args.global_cache)
         plan = Plan.create(
-            args.projectdir, args.out, args.profile,
+            args.projectdir, args.outdir, args.profile,
             configs=dict(args.configs), options=dict(args.options), cache=cache,
             directories=Plan.fetch_repos(args.projectdir, cache, settings), settings=settings,
         )
         path = plan.write()
         output = OutputDir(plan)
-        # both files GN reads follow from the plan alone, so they are written here,
+        # the file GN reads follows from the plan alone, so it is written here,
         # before the sources are fetched — `--skip` and a failed configure both leave
         # GN a complete picture of the plan
-        output.write_toolchain()
-        output.write_templates()
+        output.write_packages_info()
         log.result(f"[plan] {path} profile={plan.profile.name} packages={len(plan.packages)}")
         if not args.skip:
             plan.fetch_sources()

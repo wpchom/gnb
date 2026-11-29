@@ -49,11 +49,11 @@ class BuildBackend(ABC):
 
     def __init__(self, plan: Plan):
         self.plan = plan
-        self.out_dir = Path(plan.project.out)
+        self.outdir = Path(plan.project.builddir)
 
     def package_dir(self, name: str) -> Path:
         """`<out>/packages/<name>`: where the package is registered with the GN build."""
-        return self.out_dir / "packages" / name
+        return self.outdir / "packages" / name
 
     @property
     def launcher(self) -> str:

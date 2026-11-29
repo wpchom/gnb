@@ -16,18 +16,18 @@ gnb 是一个基于 GN 与 Ninja 的包构建工具：把包的版本解析成�
 ## 命令
 
 ```text
-gnb config OUT [-b DIR] [-p FILE] [--configs KEY=TOML] [--options KEY=TOML]
+gnb config OUTDIR [-b DIR] [-p FILE] [--configs KEY=TOML] [--options KEY=TOML]
                [-g] [-x PROXY] [-j N] [--skip] [-v]   # 别名: f
-gnb build OUT [-j N] [-c] [-v]                        # 别名: b
-gnb clean OUT [-v]                                    # 别名: c
+gnb build OUTDIR [-j N] [-c] [-v]                        # 别名: b
+gnb clean OUTDIR [-v]                                    # 别名: c
 gnb package list|fetch|clean|remove ...               # 别名: p
 ```
 
 所有命令支持 `--help`；顶层入口支持 `--version`。
 
-- `gnb config OUT` 制定计划、把每个包的源码取进缓存（依赖优先；`-x` 指定代理，缺省 `$GNB_URL_PROXY`；`-j N` 每个下载的连接数，缺省 8）、配置每个包并运行 `gn gen`。`-b DIR` 工程目录（缺省当前目录），`-p FILE` profile。`--skip` 不取源码（源码必须已在缓存）。
-- `gnb build OUT` 构建。`-j N` 并行数；`-c` 按记录的参数重新计划并先重新配置；不带 `-c` 时输入自 `config` 起不得变化。
-- `gnb clean OUT` 删除构建产物，保留配置。
+- `gnb config OUTDIR` 制定计划、把每个包的源码取进缓存（依赖优先；`-x` 指定代理，缺省 `$GNB_URL_PROXY`；`-j N` 每个下载的连接数，缺省 8）、配置每个包并运行 `gn gen`。`-b DIR` 工程目录（缺省当前目录），`-p FILE` profile。`--skip` 不取源码（源码必须已在缓存）。
+- `gnb build OUTDIR` 构建。`-j N` 并行数；`-c` 按记录的参数重新计划并先重新配置；不带 `-c` 时输入自 `config` 起不得变化。
+- `gnb clean OUTDIR` 删除构建产物，保留配置。
 - `gnb package ...` 管理包缓存；子命令都带 `-g` 用 `~/.gnb`（缺省 `./.gnb`）。`fetch NAME [VERSION] --repos DIR_OR_URL ...` 的配方仓库只来自 `--repos`，不读工程文件。`clean`/`remove` 需要精确版本或 `--all`，绝不接受约束：`clean` 删解压源码保留下载，`remove` 删下载保留源码。
 
 下载从不重试：失败立即报错。可续传工具的部分文件保留，再次运行命令即续传；只对停滞超时、绝不限制总时长（走各工具自己的空闲超时：curl `--speed-limit/--speed-time`、aria2c `--lowest-speed-limit`、wget `--read-timeout`），慢链路上的大包仍能完成。`GNB_DOWNLOADER=<name>` 强制指定下载器（axel 只能这样用：它开传后无限重试，不会被自动选中）。
@@ -193,13 +193,12 @@ sysroot = "arm-none-eabi"   # 可选
 ## 输出与缓存布局
 
 ```text
-<out>/                              # 输出目录（GN 的构建目录）
+<outdir>/                              # 输出目录（GN 的构建目录）
   .gn  args.gn  build.json          # GN dotfile（gnb 写）、GN 的 args.gn、计划
   build.ninja  toolchain.ninja  obj/ ...
-  toolchain.json                    # profile 的工具链
-  templates.json                    # GN 模板所需：包、包的脚本
+  packages.json                    # GN 模板所需：包、包的脚本
   packages/<name>/BUILD.gn          # 一个包在 GN 构建中的注册
-  packages/<name>/package.gn        # GN 包自己构建的 .gn
+  packages/<name>/build/.gn         # GN 包自己构建的 .gn
   packages/<name>/build/            # 该包自己的构建目录
   packages/<name>/cps/              # 该包的 CPS 文件（其接口）
   packages/<name>/gen/              # 该包 GN action 的 depfile
@@ -220,7 +219,7 @@ sysroot = "arm-none-eabi"   # 可选
 
 只在源码仓库（wheel 与源码发行包不含）；在仓库根运行。
 
-- `demos/hello`：纯本地构建、无包——`gnb config out -b demos/hello`，然后 `gnb build out`。
+- `demos/hello`：纯本地构建、无包——`gnb config outdir -b demos/hello`，然后 `gnb build outdir`。
 - `demos/pkg_app`：GN 原生（`gnlib`）与 CMake（`multi`、选择性 `deps = ["a"]`）包混合。
 - `demos/meson_app`：带配方 `exports` 表与包 option 的 meson 包。
 - `demos/host_app`：含 configure 时生成头文件的 CMake 包（导出的头文件目录覆盖构建目录）。

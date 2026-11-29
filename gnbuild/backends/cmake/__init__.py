@@ -47,7 +47,7 @@ class CMakeBackend(ExternalBackend):
         source = Path(node.entry).parent
         toolchain, launcher = self.toolchain, self.launcher
         command = [
-            backends.require_tool("cmake"), "-G", "Ninja", "-S", str(source), "-B", node.out,
+            backends.require_tool("cmake"), "-G", "Ninja", "-S", str(source), "-B", node.builddir,
             f"-DCMAKE_PROJECT_INCLUDE={CPS_MODULE}",
             # what the injection writes and where; the CPS directory is the one
             # `find_package` searches (`<prefix>/<name>/cps/`) and `cps.read_cps` reads
@@ -102,7 +102,7 @@ class CMakeBackend(ExternalBackend):
         there."""
         sysroot = self.sysroot
         if not sysroot:
-            empty = Path(node.out) / NO_SYSROOT_DIR
+            empty = Path(node.builddir) / NO_SYSROOT_DIR
             empty.mkdir(parents=True, exist_ok=True)
             sysroot = str(empty)
         modes = {"PROGRAM": "NEVER", "LIBRARY": "ONLY", "INCLUDE": "ONLY", "PACKAGE": "ONLY"}

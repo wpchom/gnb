@@ -1,15 +1,15 @@
 """GN: the packages that come with a `BUILD.gn`, and the project itself.
 
-A GN package is configured like every other package: `gn gen` runs in
-`<out>/packages/<name>/build`, rooted at the package's own directory, and `gn desc` reports
-what each target needs. `gnb config` reads that interface back, so a GN package is registered
-by the same `interface.render` as a CMake or meson one — a package can name no target of the
-project, and one package reaching another goes through gnb's registration rather than GN's
-own graph.
+A GN package is configured like every other package: `gn gen` runs in the node's
+build directory (`node.builddir`), rooted at the package's own directory, and `gn
+desc` reports what each target needs. `gnb config` reads that interface back, so
+a GN package is registered by the same `interface.render` as a CMake or meson
+one — a package can name no target of the project, and one package reaching
+another goes through gnb's registration rather than GN's own graph.
 
-The project is the last package of the plan (synthesized by the solver): the same `gn gen`
-builds the output directory itself, its dotfile written beside `build.json` as `package.gn`,
-and nothing registers it with GN — it is what GN builds.
+The project is the last package of the plan (synthesized by the solver): the same
+`gn gen` builds the output directory itself, and nothing registers it with GN —
+it is what GN builds.
 """
 
 import json
@@ -23,8 +23,8 @@ from ..external import ExternalBackend
 from ..interface import Interface, TargetInterface, safe_name
 from ..toolchain import TEMPLATE_DIR
 
-PACKAGE_DOTFILE = "package.gn"  # beside the registration: this package's own `gn gen`
-GN_IDE_JSON = "project.json"  # what `gn gen --ide=json` writes, beside build.ninja
+PACKAGE_DOTFILE = ".gn"  # in the node's build directory: this node's own `gn gen`
+GN_IDE_JSON = "project.json"  # gn gen --ide=json writes it under this name; gnb only reads
 # the config fields that reach a consumer, as `gn desc` names them; the per-language ones
 # are folded into `cflags` (GN keeps them apart, a consumer's compilers do not)
 CONFIG_FIELDS = (
@@ -47,38 +47,40 @@ class GNBackend(ExternalBackend):
         self, name: str, node: PackageNode, previous: dict, configs: dict | None = None
     ) -> None:
         root = Path(node.entry).parent
-        # a project package builds in the output directory: its dotfile sits beside
-        # `build.json`, not in <out>/packages/<name>
-        dotfile = (
-            Path(node.out) / PACKAGE_DOTFILE if node.is_project
-            else self.package_dir(name) / PACKAGE_DOTFILE
-        )
+        dotfile = Path(node.builddir) / PACKAGE_DOTFILE
         dotfile.parent.mkdir(parents=True, exist_ok=True)
         merged = configs if configs is not None else node.configs
         utils.atomic_write(dotfile, self.package_dotfile_text(node, merged))
         self._gn(
-            ["gen", str(node.out), "--ide=json"], root, dotfile, f"package {name!r}: gn gen",
+            ["gen", str(node.builddir), "--ide=json"], root, dotfile, f"package {name!r}: gn gen",
         )
 
     def dotfile_text(
         self, name: str, version: str, root: str, configs: dict, options: dict
     ) -> str:
-        """A `.gn` file: the profile's toolchain, then configs and options.
+        """A `.gn` file: the toolchain as default_args, then configs and options.
 
-        The same file serves the project and each package's own build; only the name,
-        version, root, configs and options differ."""
+        The toolchain travels as arguments, not a file: `declare_args` gives every GN
+        file the same variables, and `templates/BUILD.gn` needs nothing else. The same
+        file serves the project and each package's own build; only the name, version,
+        root, configs and options differ."""
         profile = self.plan.profile
         args = {
             "gnb_project_name": name,
             "gnb_project_version": version,
             "gnb_project_profile": profile.name,
             "gnb_project_dir": root,
-            "gnb_output_dir": str(self.out_dir),
-            "gnb_template_dir": str(TEMPLATE_DIR),
+            "gnb_output_dir": str(self.outdir),
+            "gnb_builtin_dir": str(TEMPLATE_DIR),
             "gnb_target_os": profile.target.os,
             "gnb_target_cpu": profile.target.cpu,
             "gnb_target_triple": profile.target.triple,
             "gnb_toolchain_style": profile.toolchain.style,
+            "gnb_toolchain_prefix": profile.toolchain.prefix,
+            "gnb_toolchain_sysroot": profile.toolchain.sysroot,
+            "gnb_toolchain_cc": profile.toolchain.cc,
+            "gnb_toolchain_cxx": profile.toolchain.cxx,
+            "gnb_toolchain_ar": profile.toolchain.ar,
             "gnb_cc_launcher": self.launcher,
         }
         config_lines = gntext.assignments(configs, "configs", "    ")
@@ -109,10 +111,10 @@ class GNBackend(ExternalBackend):
 
     def _introspect_targets(self, name: str, node: PackageNode) -> Interface:
         root = Path(node.entry).parent
-        listing = Path(node.out) / GN_IDE_JSON
+        listing = Path(node.builddir) / GN_IDE_JSON
         if not listing.is_file():
             raise GnbError(
-                f"package {name!r}: gn wrote no {GN_IDE_JSON} in {node.out}; "
+                f"package {name!r}: gn wrote no {GN_IDE_JSON} in {node.builddir}; "
                 "run `gnb config` again"
             )
         try:
@@ -158,7 +160,7 @@ class GNBackend(ExternalBackend):
             libs += [item for item in values.get("libs", []) if item not in libs]
         # the target's own file first; a `source_set` has no archive, so its objects are
         # what a consumer links
-        build = Path(node.out)
+        build = Path(node.builddir)
         produced = list(found.get("outputs") or [])
         if not produced:
             for items in (found.get("source_outputs") or {}).values():
@@ -172,20 +174,20 @@ class GNBackend(ExternalBackend):
             name=safe_name(label.rsplit(":", 1)[-1]),
             artifact=artifact,
             include_dirs=[
-                self._absolute_path(Path(node.out), root, item) for item in fields["include_dirs"]
+                self._absolute_path(Path(node.builddir), root, item) for item in fields["include_dirs"]
             ],
             defines=fields["defines"],
             cflags=cflags,
             ldflags=fields["ldflags"],
             lib_dirs=[
-                self._absolute_path(Path(node.out), root, item) for item in fields["lib_dirs"]
+                self._absolute_path(Path(node.builddir), root, item) for item in fields["lib_dirs"]
             ],
             # `gn` merges these from the target and its deps; paths are rebased like the rest
             frameworks=self._target_paths(node, root, found, "frameworks"),
             weak_frameworks=self._target_paths(node, root, found, "weak_frameworks"),
             framework_dirs=self._target_paths(node, root, found, "framework_dirs"),
             libs=[
-                self._absolute_path(Path(node.out), root, item) for item in libs
+                self._absolute_path(Path(node.builddir), root, item) for item in libs
             ] + extras,
             link_deps=[
                 safe_name(dep.rsplit(":", 1)[-1]) for dep in found.get("deps") or []
@@ -195,20 +197,15 @@ class GNBackend(ExternalBackend):
 
     def _target_paths(self, node: PackageNode, root: Path, found: dict, key: str) -> list[str]:
         """A field `gn gen --ide=json` reports once per target (`frameworks` and the like)."""
-        return [self._absolute_path(Path(node.out), root, item) for item in found.get(key) or []]
+        return [self._absolute_path(Path(node.builddir), root, item) for item in found.get(key) or []]
 
     def _config_values(self, node: PackageNode, root: Path, label: str) -> dict:
         """One config's fields; `gn desc` is asked once per config of a package."""
-        key = (node.out, label)
+        key = (node.builddir, label)
         if key not in self._configs:
-            # a project package builds in the output directory: its dotfile is the one
-            # `configure` wrote there, not <out>/packages/<name>/package.gn
-            dotfile = (
-                Path(node.out) / PACKAGE_DOTFILE if node.is_project
-                else self.package_dir(Path(node.out).parent.name) / PACKAGE_DOTFILE
-            )
+            dotfile = Path(node.builddir) / PACKAGE_DOTFILE
             text = self._gn(
-                ["desc", "--format=json", node.out, label], root, dotfile,
+                ["desc", "--format=json", node.builddir, label], root, dotfile,
                 f"package {root.name}: gn desc {label}",
             )
             try:
@@ -241,10 +238,10 @@ class GNBackend(ExternalBackend):
         """Let the package's ninja rerun `gn gen` when a `BUILD.gn` or the `.gn` changed, then
         forget the answers `gn desc` gave about it."""
         self._cps.pop(name, None)
-        self._configs = {key: value for key, value in self._configs.items() if key[0] != node.out}
-        if (Path(node.out) / "build.ninja").is_file():
+        self._configs = {k: v for k, v in self._configs.items() if k[0] != node.builddir}
+        if (Path(node.builddir) / "build.ninja").is_file():
             ninja = backends.require_tool("ninja")
-            utils.run_command([ninja, "-C", node.out, "build.ninja"], name)
+            utils.run_command([ninja, "-C", node.builddir, "build.ninja"], name)
 
     # ---- the project side (the synthesized project package uses the package methods)
 

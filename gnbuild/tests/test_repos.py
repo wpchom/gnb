@@ -98,8 +98,8 @@ def test_the_read_only_lookup_returns_local_repositories_in_order(tmp_path):
 
 def test_a_plan_does_not_fetch_remote_repositories_but_fetch_repos_does(server, tmp_path):
     recipe = (
-        '[package]\nname = "lib"\n[version.default]\nurl = "."\nentry = "BUILD.gn"\n'
-        '[version."1.0.0"]\n'
+        'name = "lib"\n[versions.default]\nurl = "."\nentry = "BUILD.gn"\n'
+        '[versions."1.0.0"]\n'
     )
     url = publish(server, snapshot_zip({"l/lib/gnb.toml": recipe}))
     root = write_project(tmp_path / "app", "[deps.lib]\n", repos=(url,))

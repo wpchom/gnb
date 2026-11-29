@@ -171,12 +171,12 @@ def write_recipe(
 
     `versions` maps a version to extra TOML lines (str), or to a dict with "body" (lines) and
     "deps" (package -> constraint, or (constraint, extra TOML lines for that dependency)).
-    `default` adds string fields and `extra` raw lines to [version.default].
+    `default` adds string fields and `extra` raw lines to [versions.default].
     """
     directory = repo / name[0] / name
     directory.mkdir(parents=True, exist_ok=True)
     text = (
-        f'[package]\nname = "{name}"\nkind = "{kind}"\n[version.default]\nurl = "{url}"\n'
+        f'name = "{name}"\nkind = "{kind}"\n[versions.default]\nurl = "{url}"\n'
         f'entry = "{entry}"\n'
     )
     for key, value in default.items():
@@ -184,10 +184,10 @@ def write_recipe(
     text += extra
     for version, spec in versions.items():
         spec = dict(spec) if isinstance(spec, dict) else {"body": spec}
-        text += f'[version."{version}"]\n{spec.pop("body", "")}'
+        text += f'[versions."{version}"]\n{spec.pop("body", "")}'
         for dep, constraint in spec.pop("deps", {}).items():
             constraint, more = constraint if isinstance(constraint, tuple) else (constraint, "")
-            text += f'[version."{version}".deps.{dep}]\nversion = "{constraint}"\n{more}'
+            text += f'[versions."{version}".deps.{dep}]\nversion = "{constraint}"\n{more}'
     (directory / "gnb.toml").write_text(text)
     return directory
 
@@ -195,7 +195,10 @@ def write_recipe(
 def write_project(root: Path, deps: str = "", repos=("packages",), name: str = "app") -> Path:
     root.mkdir(parents=True, exist_ok=True)
     listed = ", ".join(f'"{r}"' for r in repos)
-    (root / "gnb.toml").write_text(f'[project]\nname = "{name}"\nrepos = [{listed}]\n{deps}')
+    deps = deps.replace("[deps.", "[versions.default.deps.")
+    (root / "gnb.toml").write_text(
+        f'name = "{name}"\nrepos = [{listed}]\n[versions.default]\n{deps}'
+    )
     return root
 
 
@@ -285,7 +288,7 @@ def write_native_project(
     """A GN project `app` (main.c) that uses `packages`: name -> {"files": {...}, "entry": ...,
     "exports": TOML lines inside [version.default.exports]}. Sources live beside the project."""
     root.mkdir(parents=True, exist_ok=True)
-    write_project(root, deps or "".join(f"[deps.{name}]\n" for name in packages))
+    write_project(root, deps or "".join(f"[versions.default.deps.{name}]\n" for name in packages))
     gn = "".join(f'gnb_package("{name}") {{}}\n' for name in packages)
     gn += 'executable("app") {\n  sources = [ "main.c" ]\n  deps = [ %s ]\n}\n' % ", ".join(
         f'":{name}"' for name in packages
@@ -300,7 +303,7 @@ def write_native_project(
         )
         (recipe / "gnb.toml").write_text(
             (recipe / "gnb.toml").read_text()
-            + f"[version.default.exports]\n{spec.get('exports', f'libs = [{name!r}]')}\n".replace(
+            + f"[versions.default.exports]\n{spec.get('exports', f'libs = [{name!r}]')}\n".replace(
                 "'", '"'
             )
         )

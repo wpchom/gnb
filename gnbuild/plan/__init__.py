@@ -114,7 +114,7 @@ class Plan:
 
     @property
     def path(self) -> Path:
-        return Path(self.project.out) / PLAN_FILE
+        return Path(self.project.builddir) / PLAN_FILE
 
     @staticmethod
     def fetch_repos(
@@ -131,7 +131,7 @@ class Plan:
     def create(
         cls,
         root: Path,
-        out: Path,
+        outdir: Path,
         profile: Path | None = None,
         *,
         configs: dict | None = None,
@@ -148,11 +148,11 @@ class Plan:
         `previous` maps packages to the versions an earlier plan chose, which are
         preferred while the constraints still allow them (see `replan`).
         """
-        root, out = Path(root).resolve(), Path(out).resolve()
+        root, outdir = Path(root).resolve(), Path(outdir).resolve()
         if not root.is_dir():
             raise GnbError(f"project directory not found: {root}")
-        if out.exists() and not out.is_dir():
-            raise GnbError(f"output path is not a directory: {out}")
+        if outdir.exists() and not outdir.is_dir():
+            raise GnbError(f"output path is not a directory: {outdir}")
         project = tomlparse.load_project(root)
         selected = tomlparse.load_profile(
             Path(profile).resolve() if profile is not None else None
@@ -165,7 +165,7 @@ class Plan:
         if directories is None:
             directories = repos.existing_dirs(project.repos, root)
         packages, order = Solver(
-            project, selected, out, cache, directories, previous,
+            project, selected, outdir, cache, directories, previous,
             extra_configs, extra_options,
         ).solve()
         toolchain, toolchain_file = _resolve_toolchain(selected, packages, root)
@@ -183,7 +183,7 @@ class Plan:
                 target=selected.target,
             ),
             project=ProjectNode.from_inputs(
-                root, out, project, selected, extra_configs, extra_options
+                root, outdir, project, selected, extra_configs, extra_options
             ),
             packages=packages,
             order=order,
@@ -192,9 +192,9 @@ class Plan:
         )
 
     @classmethod
-    def load(cls, out: Path) -> "Plan":
+    def load(cls, outdir: Path) -> "Plan":
         """Read <out>/build.json, as written by `gnb config`."""
-        path = Path(out).resolve() / PLAN_FILE
+        path = Path(outdir).resolve() / PLAN_FILE
         try:
             plan = _read_plan(path)
         except (OSError, UnicodeError) as error:
@@ -211,7 +211,7 @@ class Plan:
         does not move a build that is only cleaned; raising a constraint does."""
         root, cache = Path(self.project.root), Path(self.cache)
         return Plan.create(
-            root, Path(self.project.out), Path(self.profile.path),
+            root, Path(self.project.builddir), Path(self.profile.path),
             configs=self.project.config_overrides, options=self.project.option_overrides,
             cache=cache, directories=Plan.fetch_repos(root, cache, self.download),
             settings=self.download,
@@ -303,17 +303,17 @@ class Plan:
 
     def write(self) -> Path:
         """Atomically publish the plan (mode 0600); refuse foreign or corrupt files."""
-        path, out = self.path, Path(self.project.out)
+        path, outdir = self.path, Path(self.project.builddir)
         text = self.dumps()
         try:
             saved = _read_plan(path)
             if saved is not None:
-                if (saved.project.root, saved.project.out) != (self.project.root, self.project.out):
-                    raise GnbError(f"{out} belongs to another project or output directory")
+                if (saved.project.root, saved.project.builddir) != (self.project.root, self.project.builddir):
+                    raise GnbError(f"{outdir} belongs to another project or output directory")
                 if saved.dumps() == text:
                     path.chmod(0o600)
                     return path
-            utils.ensure_ignored_dir(out)
+            utils.ensure_ignored_dir(outdir)
             utils.atomic_write(path, text)
         except (OSError, UnicodeError) as error:
             raise GnbError(f"cannot write configuration {path}: {error}") from error

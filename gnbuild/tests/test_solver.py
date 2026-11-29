@@ -30,7 +30,10 @@ def world(tmp_path):
 
         def versions(self):
             plan = self.plan()
-            return {name: plan.packages[name].version for name in plan.order}
+            return {
+                name: plan.packages[name].version
+                for name in plan.order if name != plan.project.name
+            }
 
     return World()
 
@@ -52,7 +55,7 @@ def test_a_recipe_is_found_under_the_first_letter_of_its_name(world, tmp_path):
 
 def test_a_recipe_outside_the_letter_directory_is_not_found(world, tmp_path):
     (tmp_path / "app" / "packages" / "lvgl").mkdir()
-    (tmp_path / "app" / "packages" / "lvgl" / "gnb.toml").write_text("[package]\nname = \"lvgl\"\n")
+    (tmp_path / "app" / "packages" / "lvgl" / "gnb.toml").write_text("name = \"lvgl\"\n")
     world.project("[deps.lvgl]\n")
     with pytest.raises(GnbError, match="package 'lvgl' not found in repos"):
         world.plan()
@@ -63,7 +66,7 @@ def test_order_is_dependencies_first(world):
     world.recipe("b", {"1.0.0": {"deps": {"c": "*"}}})
     world.recipe("c", {"1.0.0": ""})
     world.project("[deps.a]\n")
-    assert world.plan().order == ["c", "b", "a"]
+    assert world.plan().order == ["c", "b", "a", "app"]
     assert world.plan().packages["a"].deps == ["b"]
 
 
@@ -83,7 +86,7 @@ def test_dependencies_of_a_rejected_candidate_do_not_leak(world):
 def test_profile_version_constraint_narrows_the_choice(world):
     world.recipe("a", {"1.0.0": "", "2.0.0": ""})
     world.project("[deps.a]\n")
-    world.profile('[deps.a]\nversion = "^1"\n')
+    world.profile('[packages.override.a]\nversion = "^1"\n')
     plan = world.plan()
     assert plan.packages["a"].version == "1.0.0"
 
@@ -118,14 +121,17 @@ def test_conflicting_scalar_options_at_the_same_depth_fail(world):
         world.plan()
 
 
-def test_nearer_option_wins_and_profile_overlay_wins_over_all(world):
+def test_a_scalar_option_conflict_at_any_depth_fails_and_the_overlay_arbitrates(world):
     world.recipe("a", {"1.0.0": {"deps": {"c": ("*", 'options = { X = 1, L = ["far"] }\n')}}})
     world.recipe("c", {"1.0.0": ""})
     world.project('[deps.a]\n[deps.c]\noptions = { X = 9, L = ["near"] }\n')
+    # one instance serves every consumer: two values for X cannot both hold
+    with pytest.raises(GnbError, match="option 'X' conflict"):
+        world.plan()
+    world.project('[deps.a]\n[deps.c]\noptions = { L = ["near"] }\n')
     options = world.plan().packages["c"].options
-    assert options["X"] == 9  # the project is nearer than a
-    assert options["L"] == ["near", "far"]  # lists merge, incoming first
-    world.profile("[deps.c.options]\nX = 5\n")
+    assert options["L"] == ["far", "near"]  # lists merge, a union
+    world.profile("[packages.override.c.options]\nX = 5\n")
     assert world.plan().packages["c"].options["X"] == 5
 
 
@@ -134,9 +140,11 @@ def test_configs_layer_profile_then_recipe_then_dependency_then_overlay(world):
     world.project('[deps.c]\nconfigs = { cflags = ["-Odep"] }\n')
     world.profile('[configs]\ncflags = ["-Oprofile"]\nshared = ["s"]\n')
     assert world.plan().packages["c"].configs == {
-        "cflags": ["-Odep"], "shared": ["s"], "keep": ["r"],
+        "cflags": ["-Oprofile", "-Orecipe", "-Odep"], "shared": ["s"], "keep": ["r"],
     }
-    world.profile('[configs]\ncflags = ["-Oprofile"]\n[deps.c.configs]\ncflags = ["-Ooverlay"]\n')
+    world.profile(
+        '[configs]\ncflags = ["-Oprofile"]\n[packages.override.c.configs]\ncflags = ["-Ooverlay"]\n'
+    )
     assert world.plan().packages["c"].configs["cflags"] == ["-Ooverlay"]
 
 
@@ -159,9 +167,8 @@ def test_backend_follows_the_entry_file(world):
     world.recipe("b", {"1.0.0": ""}, kind="binary")
     world.project("[deps.g]\n[deps.m]\n[deps.o]\n[deps.b]\n")
     plan = world.plan()
-    assert {n: plan.packages[n].backend() for n in plan.order} == {
-        "g": "gn", "m": "cmake", "o": None, "b": None,
-    }
+    backends = {n: plan.packages[n].backend() for n in plan.order}
+    assert backends == {"g": "gn", "m": "cmake", "o": None, "b": None, "app": "gn"}
 
 
 def test_local_source_directory_must_exist(world):

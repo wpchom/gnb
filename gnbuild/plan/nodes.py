@@ -75,7 +75,7 @@ class ProfileNode(_Node):
 @dataclass
 class ProjectNode(_Node):
     root: str
-    out: str
+    builddir: str
     name: str
     version: str
     repos: list[str]
@@ -85,7 +85,7 @@ class ProjectNode(_Node):
     config_overrides: dict  # the `--configs`/`--options` of `gnb config`, kept to plan again
     option_overrides: dict
     _types: ClassVar = {
-        "root": str, "out": str, "name": str, "version": str,
+        "root": str, "builddir": str, "name": str, "version": str,
         "repos": list, "deps": list, "configs": dict, "options": dict,
         "config_overrides": dict, "option_overrides": dict,
     }
@@ -106,7 +106,7 @@ class ProjectNode(_Node):
         the overrides on top (kept, to plan again), variables expanded."""
         values = {"project_dir": str(root), "srcdir": str(root), "version": project.version}
         return cls(
-            root=str(root), out=str(out), name=project.name, version=project.version,
+            root=str(root), builddir=str(out), name=project.name, version=project.version,
             repos=project.repos, deps=list(project.deps),
             configs=utils.expand_variables(
                 {**profile.configs, **project.configs, **config_overrides}, values
@@ -126,7 +126,7 @@ class PackageNode(_Node):
     url: str
     hash: str
     root: str  # source directory (planned for remote sources)
-    out: str  # package build directory
+    builddir: str  # the node's build directory (the project's is the output directory itself)
     entry: str
     exports: dict | list
     configs: dict
@@ -136,7 +136,7 @@ class PackageNode(_Node):
     license: str  # the recipe's top-level `license`, "" when it names none
     _types: ClassVar = {
         "recipe": str, "kind": str, "version": str, "url": str, "hash": str,
-        "root": str, "out": str, "entry": str, "exports": (dict, list),
+        "root": str, "builddir": str, "entry": str, "exports": (dict, list),
         "configs": dict, "options": dict, "deps": list, "scripts": list, "license": str,
     }
     _string_lists: ClassVar = ("deps", "scripts")

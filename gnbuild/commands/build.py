@@ -14,7 +14,7 @@ class BuildCommand(Command):
     help = "build a configured output directory"
 
     def add_args(self, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("out", type=Path, help="configured output directory")
+        parser.add_argument("outdir", type=Path, help="configured output directory")
         parser.add_argument(
             "-j", "--jobs", type=int, default=None, metavar="N",
             help="parallel jobs (default: ninja's own)",
@@ -25,7 +25,7 @@ class BuildCommand(Command):
         )
 
     def run(self, args: argparse.Namespace) -> None:
-        plan = Plan.load(args.out)
+        plan = Plan.load(args.outdir)
         if not args.clean:
             plan.check_inputs()
             OutputDir(plan).build(args.jobs)

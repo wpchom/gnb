@@ -155,12 +155,12 @@ class Solver:
     """
 
     def __init__(
-        self, project: Project, profile: Profile, out: Path, cache: Cache,
+        self, project: Project, profile: Profile, outdir: Path, cache: Cache,
         directories: list[Path], previous: dict[str, str] | None = None,
         config_overrides: dict | None = None, option_overrides: dict | None = None,
     ):
         self.project, self.profile, self.cache = project, profile, cache
-        self.root, self.out = project.root.resolve(), out.resolve()
+        self.root, self.outdir = project.root.resolve(), outdir.resolve()
         self.directories = directories
         # package -> version the earlier plan chose, preferred while the constraints allow it
         self.previous = previous or {}
@@ -218,7 +218,7 @@ class Solver:
             url="",
             hash="",
             root=str(source_root),
-            out=str(self.out),
+            builddir=str(self.outdir),
             entry=str(entry_path if entry_path.is_absolute() else source_root / entry_path),
             exports={},
             configs=deepcopy(self.project_configs),
@@ -401,7 +401,7 @@ class Solver:
             url=url,
             hash=selected.hash,
             root=str(source_root),
-            out=str(self.out / "packages" / name / "build"),
+            builddir=str(self.outdir / "packages" / name / "build"),
             entry=entry,
             exports=deepcopy(selected.exports if selected.exports is not None else {}),
             configs=utils.expand_variables(configs, values),

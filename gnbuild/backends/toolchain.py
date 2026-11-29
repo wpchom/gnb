@@ -3,7 +3,7 @@
 The toolchain is gnb's own definition (`plan/toolchain.py`): a builtin one
 (`gnbuild/toolchains/*.toml`), a toml of the profile's, or the `toolchain.toml` of a package.
 The plan holds it resolved (`profile.toolchain`) and each build system translates it: CMake and
-meson from the `Toolchain`, GN's `gnb_toolchain` from `<out>/toolchain.json`.
+meson from the `Toolchain`, GN's from the dotfile's `gnb_toolchain_*` arguments.
 Only GN needs a *style* (`gn/templates/styles/<style>.gni`): it knows the compiler's command
 lines and file names.
 

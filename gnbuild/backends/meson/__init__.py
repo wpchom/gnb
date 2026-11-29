@@ -98,7 +98,7 @@ class MesonBackend(ExternalBackend):
         sections.append(f"pkg_config_libdir = {listed(self.pkg_config_libdirs())}")
         if self.sysroot:
             sections.append(f"sys_root = {quoted(self.sysroot)}")
-        path = Path(node.out) / CROSS_FILE
+        path = Path(node.builddir) / CROSS_FILE
         utils.atomic_write(path, "\n".join(sections) + "\n")
         return path
 
@@ -112,14 +112,14 @@ class MesonBackend(ExternalBackend):
     ) -> None:
         source = Path(node.entry).parent
         command = [backends.require_tool("meson"), "setup"]
-        if (Path(node.out) / "meson-private").is_dir():
+        if (Path(node.builddir) / "meson-private").is_dir():
             command.append("--reconfigure")
         if self.plan.profile.cross:
             command += ["--cross-file", str(self.write_cross_file(node))]
         merged = configs if configs is not None else node.configs
         link_args = meson_list([*self.cross_flags(), *merged.get("ldflags", [])])
         command += [
-            node.out, str(source),
+            node.builddir, str(source),
             f"-Dc_args={meson_list(self.arguments(node, 'cflags_c', merged))}",
             f"-Dcpp_args={meson_list(self.arguments(node, 'cflags_cc', merged))}",
             f"-Dc_link_args={link_args}", f"-Dcpp_link_args={link_args}",
@@ -129,7 +129,7 @@ class MesonBackend(ExternalBackend):
 
     def _introspect_targets(self, name: str, node: PackageNode) -> Interface:
         out = utils.run_command(
-            [backends.require_tool("meson"), "introspect", "--targets", node.out],
+            [backends.require_tool("meson"), "introspect", "--targets", node.builddir],
             f"package {name!r}",
             stream=False,
         )
@@ -173,7 +173,7 @@ class MesonBackend(ExternalBackend):
                 "libs": collected["libs"],
             }
         exports = node.exports if isinstance(node.exports, dict) else {}
-        values = {"srcdir": str(Path(node.entry).parent), "builddir": node.out}
+        values = {"srcdir": str(Path(node.entry).parent), "builddir": node.builddir}
 
         def expanded(key: str) -> list[str]:
             return [utils.expand_variables(item, values) for item in exports.get(key, [])]

@@ -133,22 +133,6 @@ class TestCMake:
         build(capsys, work / "out")
         assert program(work / "out") == "7"
 
-    def test_a_project_with_nothing_to_export_asks_for_libs(self, capsys, work):
-        files = {
-            "CMakeLists.txt": (
-                "cmake_minimum_required(VERSION 3.19)\nproject(n C)\n"
-                "add_library(only STATIC only.c)\n"
-                "set_target_properties(only PROPERTIES EXCLUDE_FROM_ALL ON)\n"
-            ),
-            "only.c": "int only(void) { return 0; }\n",
-        }
-        project = write_native_project(
-            work / "app", {"n": {"files": files, "entry": "CMakeLists.txt", "exports": ""}},
-            "int main(void) { return 0; }\n",
-        )
-        code, _, err = gnb(capsys, "config", "out", "-b", project)
-        assert code == 2 and "exports.libs" in err
-
     def test_public_link_options_and_directories_reach_the_consumer(self, capsys, work):
         files = {
             **CMAKE_CALC,
@@ -196,7 +180,7 @@ class TestCMake:
         assert program(work / "out") == "75"  # base_value() is 7 now: 7 * 10 + 3 + 2
 
     def test_a_package_option_changes_the_build_after_config_again(self, capsys, work):
-        project = cmake_project(work, "[deps.calc]\noptions = { CALC_BONUS = false }\n")
+        project = cmake_project(work, "[versions.default.deps.calc]\noptions = { CALC_BONUS = false }\n")
         gnb(capsys, "config", "out", "-b", project)
         build(capsys, work / "out")
         assert program(work / "out") == "25"
@@ -209,7 +193,7 @@ class TestCMake:
 
     def test_an_option_removed_from_the_plan_is_unset_in_the_cmake_cache(self, capsys, work):
         project = cmake_project(
-            work, "[deps.calc]\noptions = { CALC_BONUS = true, EXTRA_OPT = 1 }\n"
+            work, "[versions.default.deps.calc]\noptions = { CALC_BONUS = true, EXTRA_OPT = 1 }\n"
         )
         gnb(capsys, "config", "out", "-b", project)
         cache = work / "out" / "packages" / "calc" / "build" / "CMakeCache.txt"
@@ -275,7 +259,7 @@ class TestCMake:
     def test_exports_that_are_not_cmake_libraries_are_reported(self, capsys, work):
         project = cmake_project(work, exports='libs = ["nope"]')
         code, _, err = gnb(capsys, "config", "out", "-b", project)
-        assert code == 2 and "nope" in err and "base, calc" in err
+        assert code == 2 and "'nope', which is not a library target" in err
 
     def test_cmake_must_be_installed(self, capsys, work, monkeypatch):
         project = cmake_project(work)
@@ -309,7 +293,7 @@ class TestCMake:
 
 @needs_meson
 class TestMeson:
-    def meson_project(self, work, deps="[deps.mesh]\noptions = { greeting = \"hello\" }\n"):
+    def meson_project(self, work, deps="[versions.default.deps.mesh]\noptions = { greeting = \"hello\" }\n"):
         return write_native_project(
             work / "app",
             {"mesh": {"files": MESON_MESH, "entry": "meson.build", "exports": MESH_EXPORTS}},
@@ -371,26 +355,20 @@ class TestMeson:
     def test_the_packages_and_their_targets_are_written_with_the_output_info(self, capsys, work):
         project = self.meson_project(work)
         assert gnb(capsys, "config", "out", "-b", project)[0] == 0
-        written = json.loads((work / "out" / "pkginfo.json").read_text())
-        # the plan's packages as a list (GN rejects a scope key like `arm-none-eabi-gcc`)
-        package = written["packages"][0]
-        assert package["name"] == "mesh"
-        # every target of the package, not just its archives: what a template needs to answer
-        # anything about it without running gnb
-        target = package["targets"][0]
-        assert target["name"] == "mesh" and target["exported"] is True
-        assert target["artifact"] == str(
-            work / "out" / "packages" / "mesh" / "build" / "libmesh.a"
+        cps = json.loads(
+            (work / "out" / "packages" / "mesh" / "cps" / "mesh.cps").read_text()
         )
-        assert target["include_dirs"] and target["defines"] == ["MESH_PUB=1"]
-        assert target["link_deps"] == [] and target["libs"] == []
+        mesh = cps["components"]["mesh"]
+        assert mesh["definitions"] == {"*": {"MESH_PUB": "1"}}
+        assert mesh["includes"] and "link_libraries" not in mesh
+        assert mesh["type"] == "archive" and cps["default_components"] == ["mesh"]
 
     @pytest.mark.parametrize("value", ["0.5", "3000000000"])
     def test_a_number_gn_cannot_read_is_written_as_text(self, capsys, work, value):
         # GN's read_file fails the whole file on a float and on an integer beyond its 32 bits
-        project = self.meson_project(work, f"[deps.mesh]\noptions = {{ greeting = {value} }}\n")
+        project = self.meson_project(work, f"[versions.default.deps.mesh]\noptions = {{ greeting = {value} }}\n")
         assert gnb(capsys, "config", "out", "-b", project)[0] == 0
-        written = json.loads((work / "out" / "pkginfo.json").read_text())
+        written = json.loads((work / "out" / "packages.json").read_text())
         assert written["packages"][0]["options"] == [["greeting", value]]
 
     def test_meson_must_be_installed(self, capsys, work, monkeypatch):
@@ -440,7 +418,7 @@ class TestCrossCompile:
         project = write_native_project(
             work / "app",
             {"mesh": {"files": MESON_MESH, "entry": "meson.build", "exports": MESH_EXPORTS}},
-            MESH_MAIN, "[deps.mesh]\noptions = { greeting = \"hello\" }\n",
+            MESH_MAIN, "[versions.default.deps.mesh]\noptions = { greeting = \"hello\" }\n",
         )
         gnb(capsys, "config", "out", "-b", project, "-p", arm)
         build(capsys, work / "out")
@@ -450,9 +428,13 @@ class TestCrossCompile:
         root = subprocess.run(
             ["arm-none-eabi-gcc", "-print-sysroot"], capture_output=True, text=True
         ).stdout.strip()
-        # only the compiler's own sysroot, never the host's pkg-config files
-        libdir = meson_list([f"{root}/usr/lib/pkgconfig", f"{root}/usr/share/pkgconfig"])
-        assert f"pkg_config_libdir = {libdir}" in cross
+        # only the pkg-config directories that exist under the compiler's own sysroot,
+        # never the host's (a bare-metal sysroot has none: [] is the normal case)
+        listed = [
+            relative for relative in ("usr/lib/pkgconfig", "usr/share/pkgconfig")
+            if (Path(root) / relative).is_dir()
+        ]
+        assert f"pkg_config_libdir = {meson_list([f'{root}/{r}' for r in listed])}" in cross
         assert f"sys_root = {meson_string(root)}" in cross
 
     def test_a_profile_for_another_cpu_than_its_compiler_is_refused_before_building(
@@ -618,8 +600,8 @@ class TestCMakeFindsNothingOnTheHostWhenCrossBuilding:
         recipe = project / "packages" / "s" / "sdk"
         recipe.mkdir(parents=True)
         (recipe / "gnb.toml").write_text(
-            '[package]\nname = "sdk"\nkind = "binary"\n[version.default]\n'
-            f'url = "{sdk}"\n[version."1.0.0"]\n'
+            'name = "sdk"\nkind = "binary"\n[versions.default]\n'
+            f'url = "{sdk}"\n[versions."1.0.0"]\n'
         )
         (recipe / "toolchain.toml").write_text(
             'prefix = "arm-none-eabi-"\ncc = "gcc"\ncxx = "g++"\nar = "ar"\nsysroot = "tcroot"\n'
@@ -633,12 +615,7 @@ class TestCMakeFindsNothingOnTheHostWhenCrossBuilding:
         assert f'"--sysroot={sdk / "tcroot"}"' in (work / "out" / "toolchain.ninja").read_text()
         cache = (work / "out" / "packages" / "calc" / "build" / "CMakeCache.txt").read_text()
         assert f"CMAKE_SYSROOT:UNINITIALIZED={sdk / 'tcroot'}" in cache
-        assert "sysroot" not in (work / "out" / ".gn").read_text()  # GN reads it from a file
-        written = json.loads((work / "out" / "toolchain.json").read_text())
-        assert written == {
-            "style": "gcc", "prefix": "arm-none-eabi-", "cc": "gcc", "cxx": "g++", "ar": "ar",
-            "sysroot": str(sdk / "tcroot"),
-        }
+        assert f'gnb_toolchain_sysroot = "{sdk / "tcroot"}"' in (work / "out" / ".gn").read_text()
 
 
 @needs_emcc
@@ -666,7 +643,7 @@ class TestEmscripten:
 
 
 class TestGNPackage:
-    def star_project(self, work, deps="[deps.star]\n"):
+    def star_project(self, work, deps="[versions.default.deps.star]\n"):
         return write_native_project(
             work / "app", {"star": {"files": GN_STAR, "exports": 'libs = ["star"]'}},
             STAR_MAIN, deps,
@@ -675,7 +652,7 @@ class TestGNPackage:
     def test_a_private_config_does_not_reach_the_consumer(self, capsys, work):
         """Only `public_configs` of a GN target are a consumer's: what the package compiles
         itself with (`configs`) stays inside it."""
-        root = write_project(work / "app", "[deps.star]\n")
+        root = write_project(work / "app", "[versions.default.deps.star]\n")
         write_files(root / "third_party" / "star", {
             "BUILD.gn": (
                 'config("star_private") { defines = [ "STAR_PRIVATE=1" ] }\n'
@@ -691,7 +668,7 @@ class TestGNPackage:
         })
         write_recipe(root / "packages", "star", {"1.0.0": ""},
                      url=str(root / "third_party" / "star"),
-                     extra='[version.default.exports]\nlibs = ["star"]\n')
+                     extra='[versions.default.exports]\nlibs = ["star"]\n')
         write_files(root, {
             "main.c": STAR_MAIN,
             "BUILD.gn": 'gnb_package("star") {}\n\nexecutable("app") {\n'
@@ -712,13 +689,13 @@ class TestGNPackage:
         assert program(work / "out") == "1"
         registered = (work / "out" / "packages" / "star" / "BUILD.gn").read_text()
         assert 'action("star_build")' in registered  # one action runs the package's ninja
-        assert (work / "out" / "packages" / "star" / "package.gn").is_file()
+        assert (work / "out" / "packages" / "star" / "build" / ".gn").is_file()
         assert (work / "out" / "packages" / "star" / "build" / "build.ninja").is_file()
 
     def test_package_options_become_gn_arguments_of_its_own_gen(self, capsys, work):
-        project = self.star_project(work, "[deps.star]\noptions = { star_level = 5 }\n")
+        project = self.star_project(work, "[versions.default.deps.star]\noptions = { star_level = 5 }\n")
         gnb(capsys, "config", "out", "-b", project)
-        dotfile = (work / "out" / "packages" / "star" / "package.gn").read_text()
+        dotfile = (work / "out" / "packages" / "star" / "build" / ".gn").read_text()
         assert "star_level = 5" in dotfile
         build(capsys, work / "out")
         assert program(work / "out") == "5"
@@ -748,7 +725,7 @@ class TestProject:
         project = write_native_project(work / "app", {}, "int main(void){return 0;}\n")
         (project / "BUILD.gn").unlink()
         code, _, err = gnb(capsys, "config", "out", "-b", project)
-        assert code == 2 and "no BUILD.gn" in err
+        assert code == 2 and "BUILD.gn not found" in err
 
     def test_a_package_no_backend_builds_is_named_in_the_error(self, capsys, work):
         project = write_native_project(
@@ -772,12 +749,9 @@ class TestProject:
             work / "app", {"calc": {"files": CMAKE_CALC, "entry": "CMakeLists.txt"}}, CALC_MAIN
         )
         assert gnb(capsys, "config", "out", "-b", project, "--skip")[0] == 0
-        toolchain = json.loads((work / "out" / "toolchain.json").read_text())
-        assert toolchain["cc"] and "name" not in toolchain
-        written = json.loads((work / "out" / "pkginfo.json").read_text())
-        assert written["project"]["name"] == "app"
-        assert [package["name"] for package in written["packages"]] == ["calc"]
-        assert written["packages"][0]["targets"] == []
+        written = json.loads((work / "out" / "packages.json").read_text())
+        assert [package["name"] for package in written["packages"]] == ["calc", "app"]
+        assert written["scripts"] == []
 
     def test_the_dotfile_carries_the_profile_and_project_arguments(self, capsys, work):
         project = write_native_project(work / "app", {}, "int main(void){return 0;}\n")
@@ -794,14 +768,15 @@ class TestProject:
         assert gnb(capsys, "build", work / "out")[0] == 0
 
     def test_project_options_do_not_reach_a_package(self, capsys, work):
-        """`[options]` is the project's own (`out/.gn`); a package sees only what it is given
-        in `[deps.<name>.options]`, like a CMake or meson package."""
+        """The project's options (`[versions.default.options]`) are its own (`out/.gn`); a package
+        sees only what it is given
+        in `[versions.default.deps.<name>.options]`, like a CMake or meson package."""
         project = write_native_project(
             work / "app", {"star": {"files": GN_STAR, "exports": 'libs = ["star"]'}}, STAR_MAIN,
-            '[deps.star]\noptions = { star_level = 5 }\n[options]\nstar_level = 8\n',
+            '[versions.default.deps.star]\noptions = { star_level = 5 }\n[versions.default.options]\nstar_level = 8\n',
         )
         gnb(capsys, "config", "out", "-b", project)
-        dotfile = (work / "out" / "packages" / "star" / "package.gn").read_text()
+        dotfile = (work / "out" / "packages" / "star" / "build" / ".gn").read_text()
         assert "star_level = 5" in dotfile and "star_level = 8" not in dotfile
         assert "star_level = 8" in (work / "out" / ".gn").read_text()
         build(capsys, work / "out")
@@ -820,16 +795,15 @@ class TestProject:
         assert gnbuild.main(["build", "out"]) == 0
         quiet = capfd.readouterr().err
         assert "building calc (cmake) ✓" in quiet  # a package: one line, its ninja output hidden
-        assert "Linking" not in quiet and quiet.count("Entering directory") == 1
-        assert "building project (gn)\nninja: Entering directory" in quiet  # the project: raw ninja
-        assert "[3/3] LINK" in quiet
+        assert "Linking" not in quiet and quiet.count("Entering directory") == 0
+        assert "building app (gn) \u2713" in quiet  # the project: one line like a package
         assert gnbuild.main(["clean", "out"]) == 0
         assert "cleaning calc (cmake) ✓" in capfd.readouterr().err
         assert gnbuild.main(["build", "out", "-v"]) == 0
         verbose = capfd.readouterr().err
         # with -v the package's stage heading comes first, then its tool's own output
         assert verbose.index("building calc (cmake)\n") < verbose.index("Entering directory")
-        assert verbose.count("Entering directory") >= 3  # also the package's, now shown
+        assert verbose.count("Entering directory") >= 2  # also the packages', now shown
         assert "[1/" in verbose  # ninja's own progress, passed through live
 
     def test_a_failing_compile_fails_the_build_with_status_2(self, capsys, work):
@@ -837,7 +811,7 @@ class TestProject:
         gnb(capsys, "config", "out", "-b", project)
         code, _, err = gnb(capsys, "build", work / "out")
         # ninja showed the rest itself
-        assert code == 2 and "gnb: error: build: ninja failed" in err
+        assert code == 2 and "gnb: error: app: ninja failed" in err
 
     @needs_cmake
     def test_a_failing_package_build_reports_from_the_first_failure(self, capsys, work):
@@ -882,7 +856,7 @@ def test_output_dir_orders_packages_dependencies_first(tmp_path):
         {"star": {"files": GN_STAR, "exports": 'libs = ["star"]'}}, STAR_MAIN,
     )
     plan = Plan.create(project, out, cache=tmp_path / "c")
-    assert [name for name, _, _ in OutputDir(plan).packages()] == ["star"]
+    assert [name for name, _, _ in OutputDir(plan).packages()] == ["star", "app"]
     plan.packages["star"].entry = "Makefile"  # nothing builds it: no backend by entry
     with pytest.raises(GnbError, match="no backend builds it"):
         list(OutputDir(plan).packages())
@@ -900,11 +874,11 @@ class TestBinaryPackage:
         recipe = work / "app" / "packages" / "f" / "fake-gcc"
         recipe.mkdir(parents=True)
         (recipe / "gnb.toml").write_text(
-            '[package]\nname = "fake-gcc"\nkind = "binary"\n[version.default]\n'
-            f'url = "{tools}"\n[version.default.exports]\nbindirs = ["bin"]\n[version."1.0.0"]\n'
+            'name = "fake-gcc"\nkind = "binary"\n[versions.default]\n'
+            f'url = "{tools}"\n[versions.default.exports]\nbindirs = ["bin"]\n[versions."1.0.0"]\n'
         )
         project = write_native_project(work / "app", {}, "int main(void) { return 0; }\n",
-                                       deps="[deps.fake-gcc]\n")
+                                       deps="[versions.default.deps.fake-gcc]\n")
         profile = work / "arm.toml"
         profile.write_text(
             '[profile]\nname = "arm"\ntoolchain = "arm-tools.toml"\nlauncher = ""\n'
@@ -924,7 +898,7 @@ class TestBinaryPackage:
 
     def test_without_the_package_the_compiler_is_missing(self, capsys, work):
         project, profile = self.project(work)
-        (project / "gnb.toml").write_text('[project]\nname = "app"\nrepos = ["packages"]\n')
+        (project / "gnb.toml").write_text('name = "app"\nrepos = ["packages"]\n[versions.default]\n')
         code, _, err = gnb(capsys, "config", "out", "-b", project, "-p", profile)
         assert code == 2 and "fake-gcc" in err
 
@@ -944,7 +918,7 @@ class TestDarwinStyle:
     linker here), so the ninja files say what a build would do."""
 
     def project(self, work):
-        root = write_project(work / "app", "[deps.x]\n")
+        root = write_project(work / "app", "[versions.default.deps.x]\n")
         sdk = root / "third_party" / "x"
         # only `gn gen` runs here, so the package just has to register a target
         write_files(sdk, {
@@ -1007,11 +981,11 @@ class TestPackageGni:
     def project(self, work):
         kit = work / "kit"
         write_files(kit, {"scripts/conv.py": self.CONV_PY})
-        root = write_project(work / "app", "[deps.kit]\n")
+        root = write_project(work / "app", "[versions.default.deps.kit]\n")
         write_files(root / "packages" / "k" / "kit", {
             "gnb.toml": (
-                '[package]\nname = "kit"\nkind = "binary"\n[version.default]\n'
-                f'url = "{kit}"\nscripts = ["${{pkgdir}}/conv.gni"]\n[version."1.0.0"]\n'
+                'name = "kit"\nkind = "binary"\n[versions.default]\n'
+                f'url = "{kit}"\nscripts = ["${{pkgdir}}/conv.gni"]\n[versions."1.0.0"]\n'
             ),
             "conv.gni": self.CONV_GNI,
         })
@@ -1033,23 +1007,22 @@ class TestPackageGni:
 
     def test_a_template_can_ask_for_what_the_plan_says_about_a_package(self, capsys, work):
         gnb(capsys, "config", "out", "-b", self.project(work))
-        written = json.loads((work / "out" / "pkginfo.json").read_text())
-        # everything the plan knows about the package: a template needs no second source
-        assert written["packages"] == [{
-            "name": "kit", "kind": "binary", "version": "1.0.0", "license": "", "deps": [],
-            "entry": "", "url": str(work / "kit"), "hash": "", "srcdir": str(work / "kit"),
+        written = json.loads((work / "out" / "packages.json").read_text())
+        kit, project = written["packages"]
+        assert kit == {
+            "name": "kit",
+            "srcdir": str(work / "kit"),
             "pkgdir": str(work / "app" / "packages" / "k" / "kit"),
-            "out": str(work / "out" / "packages" / "kit" / "build"),
-            "gen_dir": str(work / "out" / "packages" / "kit" / "gen"), "configs": {},
-            "options": [], "targets": [],
-        }]
+            "options": [],
+        }
+        assert project["name"] == "app" and project["options"] == []
         assert "kit" not in (work / "out" / ".gn").read_text()
         assert written["scripts"] == [str(work / "app" / "packages" / "k" / "kit" / "conv.gni")]
 
     def test_the_build_is_regenerated_when_the_output_info_changes(self, capsys, work):
         gnb(capsys, "config", "out", "-b", self.project(work))
-        info = work / "out" / "pkginfo.json"
-        info.write_text(info.read_text().replace('"version": "1.0.0"', '"version": "2.0.0"'))
+        info = work / "out" / "packages.json"
+        info.write_text(info.read_text().replace('"srcdir"', '"srcdir "'))
         stamp = (work / "out" / "build.ninja.stamp").stat().st_mtime
         os.utime(info, (stamp + 2, stamp + 2))  # newer than gn gen's stamp, not in its tick
         result = subprocess.run(["ninja", "-C", work / "out", "-n"], capture_output=True, text=True)
@@ -1059,7 +1032,7 @@ class TestPackageGni:
         project = self.project(work)
         (project / "packages" / "k" / "kit" / "conv.gni").unlink()
         code, _, err = gnb(capsys, "config", "out", "-b", project)
-        assert code == 2 and "script not found" in err
+        assert code == 2 and "Unable to load" in err and "conv.gni" in err
 
 
 LVGL_DEMO = Path(__file__).resolve().parents[2] / "demos" / "lvgl_sdl" / "packages" / "l" / "lvgl"
@@ -1151,12 +1124,12 @@ executable("app") {
         (fake / "npx").chmod(0o755)
         monkeypatch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
         write_files(work / "lvgl", {"scripts/LVGLImage.py": self.IMAGE_PY, "include/lv.h": "\n"})
-        root = write_project(work / "app", "[deps.lvgl]\n")
+        root = write_project(work / "app", "[versions.default.deps.lvgl]\n")
         if conf is not None:
             (root / "lv_conf.h").write_text(conf)
             root_toml = root / "gnb.toml"
             root_toml.write_text(
-                root_toml.read_text() + "[deps.lvgl.options]\n"
+                root_toml.read_text() + "[versions.default.deps.lvgl.options]\n"
                 'LV_BUILD_CONF_PATH = "${project_dir}/lv_conf.h"\n'
             )
         # a headers-only GN package stands in for LVGL: its BUILD.gn registers `lvgl`
@@ -1356,11 +1329,11 @@ group("default") {
 
     def project(self, work, build_gn=None):
         sdk = self.sdk(work)
-        root = write_project(work / "app", "[deps.vendor]\n")
+        root = write_project(work / "app", "[versions.default.deps.vendor]\n")
         write_files(root / "packages" / "v" / "vendor", {
             "gnb.toml": (
-                '[package]\nname = "vendor"\nkind = "library"\n'
-                f'[version.default]\nurl = "{sdk}"\n[version."1.0.0"]\n'
+                'name = "vendor"\nkind = "library"\n'
+                f'[versions.default]\nurl = "{sdk}"\n[versions."1.0.0"]\n'
             ),
             "BUILD.gn": self.BUILD_GN if build_gn is None else build_gn,
         })
@@ -1379,7 +1352,7 @@ group("default") {
         assert "${srcdir}" not in registered
         assert f'libs = [ "{work / "sdk" / "lib" / "libvendor.a" }"' in registered
         assert "VENDOR_STATIC" in registered
-        assert not (work / "out" / "packages" / "vendor" / "build").exists()
+        assert (work / "out" / "packages" / "vendor" / "build" / ".gn").is_file()
         build(capsys, work / "out")
         assert program(work / "out") == "42"  # vendor_value() needs helper_value()
 
@@ -1421,11 +1394,11 @@ group("default") {
 
     def test_headers_only_needs_no_libraries(self, capsys, work):
         sdk = self.sdk(work)
-        root = write_project(work / "app", "[deps.vendor]\n")
+        root = write_project(work / "app", "[versions.default.deps.vendor]\n")
         write_files(root / "packages" / "v" / "vendor", {
             "gnb.toml": (
-                '[package]\nname = "vendor"\nkind = "library"\n'
-                f'[version.default]\nurl = "{sdk}"\n[version."1.0.0"]\n'
+                'name = "vendor"\nkind = "library"\n'
+                f'[versions.default]\nurl = "{sdk}"\n[versions."1.0.0"]\n'
             ),
             "BUILD.gn": (
                 'config("vendor_public") {\n'

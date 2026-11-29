@@ -90,7 +90,7 @@ class PrebuiltBackend(ExternalBackend):
         `entry` a prebuilt package does not have, so the `gn gen` above is all there is."""
         self._interfaces.pop(name, None)
         self._cps.pop(name, None)
-        Path(node.out).mkdir(parents=True, exist_ok=True)
+        Path(node.builddir).mkdir(parents=True, exist_ok=True)
         self._run_configure(name, node, {}, configs)
 
     def _run_configure(
@@ -107,12 +107,12 @@ class PrebuiltBackend(ExternalBackend):
         registered = root / BUILD_FILE  # `gn gen` reads it; `_register` writes the same text
         if not registered.is_file() or registered.read_text(encoding="utf-8") != text:
             utils.atomic_write(registered, text)
-        dotfile = root / PACKAGE_DOTFILE
+        dotfile = Path(node.builddir) / PACKAGE_DOTFILE
         utils.atomic_write(dotfile, self._gn_backend.dotfile_text(
             name, node.version, str(root), node.configs, node.options,
         ))
         self._gn_backend._gn(
-            ["gen", str(node.out), "--ide=json"], root, dotfile, f"package {name!r}: gn gen",
+            ["gen", str(node.builddir), "--ide=json"], root, dotfile, f"package {name!r}: gn gen",
         )
         self._generated.add(name)
 
@@ -122,10 +122,10 @@ class PrebuiltBackend(ExternalBackend):
     def _introspect_targets(self, name: str, node: PackageNode) -> Interface:
         if name not in self._generated:
             raise GnbError(f"package {name!r}: not generated; run `gnb config` again")
-        listing = Path(node.out) / GN_IDE_JSON
+        listing = Path(node.builddir) / GN_IDE_JSON
         if not listing.is_file():
             raise GnbError(
-                f"package {name!r}: gn wrote no {GN_IDE_JSON} in {node.out}; "
+                f"package {name!r}: gn wrote no {GN_IDE_JSON} in {node.builddir}; "
                 "run `gnb config` again"
             )
         try:
@@ -165,7 +165,7 @@ class PrebuiltBackend(ExternalBackend):
         self._cps.pop(name, None)
         self._generated.discard(name)
         self._gn_backend._configs = {
-            key: value for key, value in self._gn_backend._configs.items() if key[0] != node.out
+            key: value for key, value in self._gn_backend._configs.items() if key[0] != node.builddir
         }
 
     def build(self, name: str, node: PackageNode, jobs: list[str]) -> None:

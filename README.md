@@ -16,18 +16,18 @@ A missing tool produces `gnb: error: <tool> not found on PATH; ...` and exit cod
 ## Commands
 
 ```text
-gnb config OUT [-b DIR] [-p FILE] [--configs KEY=TOML] [--options KEY=TOML]
+gnb config OUTDIR [-b DIR] [-p FILE] [--configs KEY=TOML] [--options KEY=TOML]
                [-g] [-x PROXY] [-j N] [--skip] [-v]   # alias: f
-gnb build OUT [-j N] [-c] [-v]                        # alias: b
-gnb clean OUT [-v]                                    # alias: c
+gnb build OUTDIR [-j N] [-c] [-v]                        # alias: b
+gnb clean OUTDIR [-v]                                    # alias: c
 gnb package list|fetch|clean|remove ...               # alias: p
 ```
 
 All commands support `--help`; the top-level entry supports `--version`.
 
-- `gnb config OUT` plans, fetches every package source into the cache (dependencies first; `-x` names a proxy, default `$GNB_URL_PROXY`; `-j N` connections per download, default 8), configures each package and runs `gn gen`. `-b DIR` is the project directory (default: the current one), `-p FILE` the profile. `--skip` fetches nothing (sources must already be cached).
-- `gnb build OUT` builds. `-j N` jobs; `-c` plans again from the recorded arguments and reconfigures first; without `-c` the inputs must be unchanged since `config`.
-- `gnb clean OUT` removes build products, keeping the configuration.
+- `gnb config OUTDIR` plans, fetches every package source into the cache (dependencies first; `-x` names a proxy, default `$GNB_URL_PROXY`; `-j N` connections per download, default 8), configures each package and runs `gn gen`. `-b DIR` is the project directory (default: the current one), `-p FILE` the profile. `--skip` fetches nothing (sources must already be cached).
+- `gnb build OUTDIR` builds. `-j N` jobs; `-c` plans again from the recorded arguments and reconfigures first; without `-c` the inputs must be unchanged since `config`.
+- `gnb clean OUTDIR` removes build products, keeping the configuration.
 - `gnb package ...` manages the package cache; all subcommands take `-g` for `~/.gnb` (default `./.gnb`). `fetch NAME [VERSION] --repos DIR_OR_URL ...` takes the recipe repositories only from `--repos` and reads no project file. `clean`/`remove` need an exact version or `--all`, never a constraint: `clean` deletes extracted sources and keeps downloads, `remove` deletes downloads and keeps sources.
 
 Downloads are never retried: a failed download is an error at once. Partial files of resumable tools are kept, so running the command again continues them; time out on stalls, never on total time. Downloads stall-check through each tool's own idle timeout (`curl --speed-limit/--speed-time`, aria2c `--lowest-speed-limit`, wget `--read-timeout`), so a large package on a slow link still finishes. `GNB_DOWNLOADER=<name>` forces one downloader (axel only this way: it retries forever once a transfer has started, so it is never chosen automatically).
@@ -193,13 +193,12 @@ Only GN needs the `style`: `gnbuild/backends/gn/templates/styles/<style>.gni` kn
 ## Output and cache layout
 
 ```text
-<out>/                              # the output directory (GN's build directory)
+<outdir>/                              # the output directory (GN's build directory)
   .gn  args.gn  build.json          # GN dotfile (written by gnb), GN's args.gn, the plan
   build.ninja  toolchain.ninja  obj/ ...
-  toolchain.json                    # the profile's toolchain
-  templates.json                    # what the GN templates ask: packages, their scripts
+  packages.json                    # what the GN templates ask: packages, their scripts
   packages/<name>/BUILD.gn          # registration of one package with the GN build
-  packages/<name>/package.gn        # the .gn of a GN package's own build
+  packages/<name>/build/.gn         # the .gn of a GN package's own build
   packages/<name>/build/            # the package's own build directory
   packages/<name>/cps/              # the package's CPS files (its interface)
   packages/<name>/gen/              # the depfile of that package's GN action
@@ -220,7 +219,7 @@ Known placeholders: `${project_dir}`, `${pkgdir}`, `${srcdir}` and `${version}`,
 
 Only in the source repository (not in the wheel or the source distribution); run them from the repository root.
 
-- `demos/hello`: pure local build, no packages — `gnb config out -b demos/hello`, then `gnb build out`.
+- `demos/hello`: pure local build, no packages — `gnb config outdir -b demos/hello`, then `gnb build outdir`.
 - `demos/pkg_app`: GN-native (`gnlib`) and CMake (`multi`, selective `deps = ["a"]`) packages mixed.
 - `demos/meson_app`: meson package with a recipe `exports` table and a package option.
 - `demos/host_app`: CMake package with a configure-time generated header (the exported include directories cover the build directory).

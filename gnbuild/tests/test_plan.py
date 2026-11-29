@@ -166,12 +166,12 @@ class TestPackageToolchain:
     def test_the_profile_brings_the_package_and_its_toolchain(self, app, tmp_path):
         self.recipe(app, self.TABLE)
         plan = self.create(app, tmp_path)
-        assert set(plan.packages) == {"lib", "cc"}
+        assert set(plan.packages) == {"lib", "cc", "app"}
         assert plan.profile.toolchain == Toolchain("@cc", "gcc", "g++", "ar", prefix="x-")
         assert str(app / "packages" / "c" / "cc" / "toolchain.toml") in plan.inputs
 
     def test_a_profile_without_it_does_not_bring_the_package(self, app, tmp_path, tools):
-        assert set(self.create(app, tmp_path, "gcc").packages) == {"lib"}
+        assert set(self.create(app, tmp_path, "gcc").packages) == {"lib", "app"}
 
     def test_the_package_must_be_binary(self, app, tmp_path):
         write_recipe(app / "packages", "cc", {"1.0.0": ""})
@@ -246,7 +246,9 @@ class TestPreviousVersions:
         self, versions, tmp_path
     ):
         gnb_toml = versions / "gnb.toml"
-        raised = gnb_toml.read_text().replace("[deps.lib]", '[deps.lib]\nversion = "^2"')
+        raised = gnb_toml.read_text().replace(
+            "[versions.default.deps.lib]", '[versions.default.deps.lib]\nversion = "^2"'
+        )
         gnb_toml.write_text(raised)
         assert self.create(versions, tmp_path, {"lib": "1.1.0"}).packages["lib"].version == "2.0.0"
 
@@ -263,7 +265,7 @@ class TestWriteAndLoad:
     def test_round_trip(self, plan):
         path = plan.write()
         assert path == plan.path
-        assert Plan.load(plan.project.out).to_json() == plan.to_json()
+        assert Plan.load(plan.project.builddir).to_json() == plan.to_json()
 
     def test_file_is_private_and_directory_ignored(self, plan):
         path = plan.write()
@@ -288,12 +290,12 @@ class TestWriteAndLoad:
         plan.write()
         plan.project.options["NEW"] = 1
         plan.write()
-        assert Plan.load(plan.project.out).project.options == {"NEW": 1}
+        assert Plan.load(plan.project.builddir).project.options == {"NEW": 1}
 
     def test_json_is_deterministic_and_sorted(self, plan):
         text = plan.dumps()
         assert text == Plan.create(
-            plan.project.root, plan.project.out, cache=plan.cache
+            plan.project.root, plan.project.builddir, cache=plan.cache
         ).dumps()
         assert list(json.loads(text)) == sorted(json.loads(text))
 
@@ -302,7 +304,7 @@ class TestWriteAndLoad:
         other = tmp_path / "other"
         write_project(other, name="other")
         with pytest.raises(GnbError, match="belongs to another project"):
-            Plan.create(other, plan.project.out, cache=plan.cache).write()
+            Plan.create(other, plan.project.builddir, cache=plan.cache).write()
 
     def test_load_without_a_plan_says_to_run_config(self, tmp_path):
         with pytest.raises(GnbError, match="run `gnb config` first"):
@@ -321,7 +323,7 @@ class TestWriteAndLoad:
         with pytest.raises(GnbError, match="symlink"):
             plan.write()
         with pytest.raises(GnbError, match="symlink"):
-            Plan.load(plan.project.out)
+            Plan.load(plan.project.builddir)
 
     def test_hard_link_is_refused(self, plan, tmp_path):
         path = plan.write()

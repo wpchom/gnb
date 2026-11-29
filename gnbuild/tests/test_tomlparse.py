@@ -14,7 +14,7 @@ def toml(tmp_path, text, name="gnb.toml"):
     return path
 
 
-PLATFORM_HEAD = '[package]\nname = "lib"\n[version.default]\nurl = "."\n'
+PLATFORM_HEAD = 'name = "lib"\n[versions.default]\nurl = "."\n'
 
 
 class TestProject:
@@ -24,17 +24,16 @@ class TestProject:
 
     def test_full_project(self, tmp_path):
         toml(tmp_path, '''
-[project]
 name = "app"
 version = "1.0"
 repos = ["packages"]
-[deps.lib]
+[versions.default.deps.lib]
 version = "^1"
 options = { LEVEL = 2 }
 configs = { defines = ["X"] }
-[configs]
+[versions.default.configs]
 cflags = ["-O2"]
-[options]
+[versions.default.options]
 DEBUG = true
 ''')
         project = tp.load_project(tmp_path)
@@ -47,16 +46,16 @@ DEBUG = true
     @pytest.mark.parametrize(
         "text, message",
         [
-            ("[project]\nversion = '1'\n", "name is required"),
-            ("[project]\nname = 'Bad Name'\n", "invalid package name"),
-            ("[project]\nname = 'a'\nbogus = 1\n", "unknown field"),
-            ("[project]\nname = 'a'\nrepos = 'x'\n", "list of paths"),
-            ("[project]\nname = 'a'\n[deps.Lib]\n", "invalid package name"),
-            ("[project]\nname = 'a'\n[deps.lib]\nbogus = 1\n", "unknown field"),
-            ("[project]\nname = 'a'\n[options]\n'bad key' = 1\n", "invalid option key"),
-            ("[project]\nname = 'a'\n[options]\nK = { x = 1 }\n", "nested tables"),
-            ("[project]\nname = 'a'\n[configs]\ncflags = 'x'\n", "list of scalars"),
-            ("[project\n", "gnb.toml"),
+            ("version = '1'\n", "name is required"),
+            ("name = 'Bad Name'\n", "invalid package name"),
+            ("name = 'a'\nbogus = 1\n", "unknown field"),
+            ("name = 'a'\nrepos = 'x'\n", "list of paths"),
+            ("name = 'a'\n[versions.default.deps.Lib]\n", "invalid package name"),
+            ("name = 'a'\n[versions.default.deps.lib]\nbogus = 1\n", "unknown field"),
+            ("name = 'a'\n[versions.default.options]\n'bad key' = 1\n", "invalid option key"),
+            ("name = 'a'\n[versions.default.options]\nK = { x = 1 }\n", "nested tables"),
+            ("name = 'a'\n[versions.default.configs]\ncflags = 'x'\n", "list of scalars"),
+            ("[versions.default]\n", "name is required"),
         ],
     )
     def test_rejects(self, tmp_path, text, message):
@@ -85,12 +84,12 @@ class TestProfile:
         path = toml(tmp_path, '''
 [profile]
 name = "p"
-[deps.lib]
+[packages.override.lib]
 version = "1.0.0"
-[deps.lib.options]
+[packages.override.lib.options]
 FEATURE = true
 ''', "p.toml")
-        overlay = tp.load_profile(path).deps["lib"]
+        overlay = tp.load_profile(path).overrides["lib"]
         assert (overlay.version, overlay.options) == ("1.0.0", {"FEATURE": True})
 
     @pytest.mark.parametrize(
@@ -118,17 +117,16 @@ class TestPackage:
         directory = tmp_path / "lib"
         directory.mkdir()
         (directory / "gnb.toml").write_text('''
-[package]
 name = "lib"
-[version.default]
+[versions.default]
 url = "https://x/lib-${version}.zip"
 entry = "CMakeLists.txt"
-[version.default.exports]
+[versions.default.exports]
 libs = ["lib"]
 defines = ["FROM_DEFAULT"]
-[version."1.0.0"]
+[versions."1.0.0"]
 hash = "abc"
-[version."1.0.0".exports]
+[versions."1.0.0".exports]
 defines = ["FROM_PIN"]
 ''')
         package = tp.load_recipe(directory)
@@ -177,31 +175,31 @@ defines = ["FROM_PIN"]
     @pytest.mark.parametrize(
         "text, message",
         [
-            ('[package]\nname = "lib"\n', r"\[version.default\] is required"),
-            ('[package]\nname = "other"\n[version.default]\nurl = "."\n', "directory name"),
+            ('name = "lib"\n', r"\[versions.default\] is required"),
+            ('name = "other"\n[versions.default]\nurl = "."\n', "directory name"),
             (
-                '[package]\nname = "lib"\nkind = "weird"\n[version.default]\nurl = "."\n',
+                'name = "lib"\nkind = "weird"\n[versions.default]\nurl = "."\n',
                 "source, binary or library",
             ),
             (
-                '[package]\nname = "lib"\n[version.default]\nurl = "."\nplatform = 1\n',
+                'name = "lib"\n[versions.default]\nurl = "."\nplatform = 1\n',
                 "must be a table",
             ),
             (PLATFORM_HEAD + 'scripts = "x.gni"\n', "must be a list of paths"),
-            (PLATFORM_HEAD + '[version.default.platform.beos-x64]\n', r"not <os>-<cpu>"),
+            (PLATFORM_HEAD + '[versions.default.platform.beos-x64]\n', r"not <os>-<cpu>"),
             (
-                PLATFORM_HEAD + '[version.default.platform.linux-x64]\nentry = "x"\n',
+                PLATFORM_HEAD + '[versions.default.platform.linux-x64]\nentry = "x"\n',
                 "unknown field",
             ),
-            (PLATFORM_HEAD + '[version.default.platform.linux-x64]\nurl = 1\n', "must be a string"),
-            ('[package]\nname = "lib"\n[version.default]\nurl = "."\nbogus = 1\n', "unknown field"),
+            (PLATFORM_HEAD + '[versions.default.platform.linux-x64]\nurl = 1\n', "must be a string"),
+            ('name = "lib"\n[versions.default]\nurl = "."\nbogus = 1\n', "unknown field"),
             (
-                '[package]\nname = "lib"\n[version.default]\nurl = "."\noptions = { K = 1 }\n',
-                "unknown field.*options",
+                'name = "lib"\n[versions.default]\nurl = "."\noptions = { K = 1.5 }\n',
+                "a declared option is a bool, int, string or list",
             ),
-            ('[package]\nname = "lib"\n[version.default]\nurl = "."\nexports = [1]\n', "exports"),
-            ('[package]\n[version.default]\nurl = "."\n', "name is required"),
-            ('[package]\nname = "lib"\nlicense = 7\n[version.default]\nurl = "."\n', "license"),
+            ('name = "lib"\n[versions.default]\nurl = "."\nexports = [1]\n', "exports"),
+            ('[versions.default]\nurl = "."\n', "name is required"),
+            ('name = "lib"\nlicense = 7\n[versions.default]\nurl = "."\n', "license"),
         ],
     )
     def test_rejects(self, tmp_path, text, message):
@@ -216,10 +214,10 @@ class TestPlatform:
     """A version's `platform` table replaces url/hash for the host gnb runs on."""
 
     RECIPE = (
-        '[package]\nname = "lib"\nkind = "binary"\n'
-        '[version.default]\nhash = "base"\n'
-        '[version."1.0.0".platform.linux-x64]\nurl = "https://x/linux.tar.xz"\nhash = "aa"\n'
-        '[version."1.0.0".platform.win-x64]\nurl = "https://x/win.zip"\n'
+        'name = "lib"\nkind = "binary"\n'
+        '[versions.default]\nhash = "base"\n'
+        '[versions."1.0.0".platform.linux-x64]\nurl = "https://x/linux.tar.xz"\nhash = "aa"\n'
+        '[versions."1.0.0".platform.win-x64]\nurl = "https://x/win.zip"\n'
     )
 
     def pin(self, tmp_path, monkeypatch, host):
@@ -246,7 +244,7 @@ class TestPlatform:
         directory = tmp_path / "lib"
         directory.mkdir()
         (directory / "gnb.toml").write_text(
-            '[package]\nname = "lib"\n[version.default]\nhash = "x"\n[version."1.0.0"]\n'
+            'name = "lib"\n[versions.default]\nhash = "x"\n[versions."1.0.0"]\n'
         )
         with pytest.raises(GnbError, match="has no url"):
             inputs.pin_version(tp.load_recipe(directory), "1.0.0")
@@ -260,8 +258,8 @@ class TestExportsShape:
         directory = tmp_path / "lib"
         directory.mkdir(exist_ok=True)
         (directory / "gnb.toml").write_text(
-            '[package]\nname = "lib"\n[version.default]\nurl = "x"\nentry = "CMakeLists.txt"\n'
-            '[version.default.exports]\nlibs = 1\n'
+            'name = "lib"\n[versions.default]\nurl = "x"\nentry = "CMakeLists.txt"\n'
+            '[versions.default.exports]\nlibs = 1\n'
         )
         with pytest.raises(GnbError, match="libs must be a list of strings"):
             tp.load_recipe(directory)
@@ -274,8 +272,8 @@ class TestSourceEntry:
         directory = tmp_path / "lib"
         directory.mkdir()
         (directory / "gnb.toml").write_text(
-            '[package]\nname = "lib"\n[version.default]\nurl = "https://x/lib.tar.gz"\n'
-            'hash = "aa"\n[version."1.0.0"]\n'
+            'name = "lib"\n[versions.default]\nurl = "https://x/lib.tar.gz"\n'
+            'hash = "aa"\n[versions."1.0.0"]\n'
         )
         with pytest.raises(GnbError, match="has no entry"):
             inputs.pin_version(tp.load_recipe(directory), "1.0.0")
@@ -286,11 +284,11 @@ class TestLibraryPlatform:
     selected by the target, not by the host."""
 
     RECIPE = (
-        '[package]\nname = "lib"\nkind = "library"\n'
-        '[version.default]\nurl = "https://x/sdk.tar.gz"\n'
-        '[version.default.exports]\ninclude_dirs = ["include"]\ndefines = ["BASE"]\n'
-        '[version."1.0.0".platform.none-arm]\nhash = "aa"\n'
-        '[version."1.0.0".platform.linux-x64]\nurl = "https://x/host.tar.gz"\nhash = "bb"\n'
+        'name = "lib"\nkind = "library"\n'
+        '[versions.default]\nurl = "https://x/sdk.tar.gz"\n'
+        '[versions.default.exports]\ninclude_dirs = ["include"]\ndefines = ["BASE"]\n'
+        '[versions."1.0.0".platform.none-arm]\nhash = "aa"\n'
+        '[versions."1.0.0".platform.linux-x64]\nurl = "https://x/host.tar.gz"\nhash = "bb"\n'
     )
 
     def pin(self, tmp_path, monkeypatch, wanted: Target, host="linux-x64"):
@@ -328,16 +326,16 @@ class TestLibraryEntry:
     def test_a_library_without_an_entry_is_fine(self, tmp_path):
         recipe = self.load(
             tmp_path,
-            '[package]\nname = "lib"\nkind = "library"\n[version.default]\n'
-            'url = "https://x/sdk.tar.gz"\n[version."1.0.0"]\n',
+            'name = "lib"\nkind = "library"\n[versions.default]\n'
+            'url = "https://x/sdk.tar.gz"\n[versions."1.0.0"]\n',
         )
         assert inputs.pin_version(recipe, "1.0.0").entry == ""
 
     def test_a_library_with_an_entry_is_an_error(self, tmp_path):
         recipe = self.load(
             tmp_path,
-            '[package]\nname = "lib"\nkind = "library"\n[version.default]\n'
-            'url = "https://x/sdk.tar.gz"\nentry = "BUILD.gn"\n[version."1.0.0"]\n',
+            'name = "lib"\nkind = "library"\n[versions.default]\n'
+            'url = "https://x/sdk.tar.gz"\nentry = "BUILD.gn"\n[versions."1.0.0"]\n',
         )
         with pytest.raises(GnbError, match="a library package names no entry"):
             inputs.pin_version(recipe, "1.0.0")
@@ -345,9 +343,9 @@ class TestLibraryEntry:
     def test_a_platform_entry_may_carry_the_files_of_that_target(self, tmp_path):
         recipe = self.load(
             tmp_path,
-            '[package]\nname = "lib"\nkind = "library"\n[version.default]\n'
-            'url = "https://x/sdk.tar.gz"\n[version.default.exports]\ndefines = ["BASE"]\n'
-            '[version."1.0.0".platform.none-arm.exports]\nlibs = ["lib/libarm.a"]\n',
+            'name = "lib"\nkind = "library"\n[versions.default]\n'
+            'url = "https://x/sdk.tar.gz"\n[versions.default.exports]\ndefines = ["BASE"]\n'
+            '[versions."1.0.0".platform.none-arm.exports]\nlibs = ["lib/libarm.a"]\n',
         )
         version = inputs.pin_version(recipe, "1.0.0", Target("none", "arm"))
         assert version.exports == {"defines": ["BASE"], "libs": ["lib/libarm.a"]}

@@ -109,50 +109,58 @@ def node(toolchain, target=Target()):
 
 class TestToolchainMatch:
     def test_a_compiler_for_the_targeted_machine_is_accepted(self, tmp_path):
-        check_target(node(fake_compiler(tmp_path, "arm-none-eabi"), Target("none", "arm")))
+        check_target(node(fake_compiler(tmp_path, "arm-none-eabi"), Target("none", "arm")), tmp_path)
 
     def test_a_compiler_for_another_cpu_is_refused(self, tmp_path):
         message = r"builds for x86_64-linux-gnu \(cpu x64\).*targets cpu arm64"
         with pytest.raises(GnbError, match=message):
             check_target(
-                node(fake_compiler(tmp_path, "x86_64-linux-gnu"), Target("linux", "arm64"))
+                node(fake_compiler(tmp_path, "x86_64-linux-gnu"), Target("linux", "arm64")),
+                tmp_path,
             )
 
     def test_a_compiler_for_another_os_is_refused(self, tmp_path):
         with pytest.raises(GnbError, match=r"\(os none\).*targets os linux"):
-            check_target(node(fake_compiler(tmp_path, "arm-none-eabi"), Target("linux", "arm")))
+            check_target(
+                node(fake_compiler(tmp_path, "arm-none-eabi"), Target("linux", "arm")), tmp_path
+            )
 
     def test_a_toolchain_with_a_sysroot_needs_a_profile_that_names_a_target(self, tmp_path):
         toolchain = fake_compiler(tmp_path, "x", sysroot=str(tmp_path))
         with pytest.raises(GnbError, match="sets a sysroot.*no \\[platform\\]"):
-            check_target(node(toolchain))
+            check_target(node(toolchain), tmp_path / "out")
 
     def test_a_native_profile_needs_a_native_compiler(self, tmp_path):
         host_cpu = target.host()[0]
         other = "aarch64-linux-gnu" if host_cpu != "arm64" else "x86_64-linux-gnu"
         with pytest.raises(GnbError, match="builds for the host|so it builds for"):
-            check_target(node(fake_compiler(tmp_path, other)))
+            check_target(node(fake_compiler(tmp_path, other)), tmp_path)
 
     def test_the_triple_is_passed_to_the_compiler_when_asking(self, tmp_path):
         with pytest.raises(GnbError, match="only for clang-style compilers"):
-            check_target(node(
-                fake_compiler(tmp_path, "arm-none-eabi", fail_on_target=True),
-                Target("none", "arm", "thumbv7m-none-eabi"),
-            ))
+            check_target(
+                node(
+                    fake_compiler(tmp_path, "arm-none-eabi", fail_on_target=True),
+                    Target("none", "arm", "thumbv7m-none-eabi"),
+                ),
+                tmp_path,
+            )
 
     def test_machines_that_are_not_recognised_are_not_judged(self, tmp_path):
-        check_target(node(fake_compiler(tmp_path, "mystery"), Target("none", "arm")))
+        check_target(
+            node(fake_compiler(tmp_path, "mystery"), Target("none", "arm")), tmp_path
+        )
 
     def test_a_style_the_gn_templates_do_not_have_is_refused(self, tmp_path):
         with pytest.raises(
             GnbError, match=r"toolchain t: unknown style 'nonesuch' \(darwin, gcc\)"
         ):
-            check_target(node(fake_compiler(tmp_path, "x", style="nonesuch")))
+            check_target(node(fake_compiler(tmp_path, "x", style="nonesuch")), tmp_path)
 
     def test_a_sysroot_must_exist_by_the_time_the_toolchain_is_used(self, tmp_path):
         toolchain = fake_compiler(tmp_path, "x", sysroot=str(tmp_path / "nowhere"))
         with pytest.raises(GnbError, match="toolchain t: sysroot not found"):
-            check_target(node(toolchain, Target("none", "arm")))
+            check_target(node(toolchain, Target("none", "arm")), tmp_path / "out")
 
 
 class TestTarget:

@@ -1,13 +1,12 @@
-# The profile's toolchain, as gnb resolved it (`gnb config` writes it; GN tracks the read):
-# `toolchain.json` names the style (styles/<style>.gni), which defines `gnb_toolchain` and gets
-# the rest. Read here rather than in `BUILDCONFIG.gn`: this file is its only reader, so it is no
-# more global than the toolchain it builds.
-_toolchain = read_file("${gnb_output_dir}/toolchain.json", "json")
-_style = _toolchain.style
-import("${gnb_template_dir}/styles/${_style}.gni")
+# The profile's toolchain, as gnb resolved it, arrives in the default_args
+# (`gnb_toolchain_*`); the style (styles/<style>.gni) defines `gnb_toolchain`.
 
 gnb_toolchain("profile_toolchain") {
-  forward_variables_from(_toolchain, "*", [ "style" ])
+  cc = gnb_toolchain_cc
+  cxx = gnb_toolchain_cxx
+  ar = gnb_toolchain_ar
+  prefix = gnb_toolchain_prefix
+  sysroot = gnb_toolchain_sysroot
 }
 
 config("profile_config") {
