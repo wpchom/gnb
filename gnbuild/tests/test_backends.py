@@ -11,6 +11,7 @@ import pytest
 import gnbuild
 from gnbuild import GnbError, utils
 from gnbuild.backends.meson import meson_list, meson_string
+from gnbuild.backends.toolchain import STYLES_DIR
 from gnbuild.backends.project import OutputDir
 from gnbuild.plan import Plan
 
@@ -866,7 +867,7 @@ class TestProject:
         gnb(capsys, "config", "out", "-b", project, "-p", profile)
         dotfile = (work / "out" / ".gn").read_text()
         assert 'gnb_project_profile = "p"' in dotfile and 'gnb_cc_launcher = ""' in dotfile
-        assert 'style = "gcc"' in dotfile
+        assert 'style_file = ' in dotfile and "styles/gcc.gni" in dotfile
         assert 'cflags = ["-Os", "-DQ=\\"x\\""]' in dotfile and "PROJ = true" in dotfile
         assert gnb(capsys, "build", work / "out")[0] == 0
 
@@ -1052,6 +1053,21 @@ class TestDarwinStyle:
         toolchain = (work / "out" / "toolchain.ninja").read_text()
         assert ".dylib" in toolchain and "-install_name,@rpath/" in toolchain
         assert ".elf" not in toolchain
+
+    def test_a_style_the_toolchain_file_ships_is_used(self, capsys, work):
+        # a plain name is a builtin style; a path is the toolchain file's own .gni
+        root, profile = self.project(work)
+        style = work / "my-style.gni"
+        style.write_text((STYLES_DIR / "darwin.gni").read_text())
+        toolchain = work / "clang-darwin.toml"
+        toolchain.write_text(
+            f'cc = "clang"\ncxx = "clang++"\nar = "ar"\nstyle = "{style.name}"\n'
+        )
+        assert gnb(capsys, "config", "out", "-b", root, "-p", profile)[0] == 0
+        assert f'style_file = "{style}"' in (work / "out" / ".gn").read_text()
+        toolchain_ninja = (work / "out" / "toolchain.ninja").read_text()
+        assert ".dylib" in toolchain_ninja  # the shipped file, not a builtin, decided
+
 
 class TestPackageGni:
     """A package ships GN files; their templates run the package's own scripts."""

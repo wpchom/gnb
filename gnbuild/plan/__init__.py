@@ -173,6 +173,8 @@ class Plan:
         inputs.update(Path(node.recipe) for node in packages.values() if node.recipe)
         if toolchain_file is not None:
             inputs.add(toolchain_file)
+        if not toolchain.builtin_style:
+            inputs.add(Path(toolchain.style))
         stamps = {str(path): _digest_of(path) for path in sorted(inputs)}
         return cls(
             cache=str(cache.root),

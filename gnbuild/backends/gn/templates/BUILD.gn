@@ -1,5 +1,5 @@
 # The profile's toolchain, as gnb resolved it, arrives in the default_args
-# (`gnb_cc_toolchain`); the style (styles/<style>.gni) defines `gnb_toolchain`.
+# (`gnb_cc_toolchain`); its style_file (.gni) defines `gnb_toolchain`.
 
 gnb_toolchain("profile_toolchain") {
   cc = gnb_cc_toolchain.cc

@@ -4,8 +4,8 @@ The toolchain is gnb's own definition (`plan/toolchain.py`): a builtin one
 (`gnbuild/toolchains/*.toml`), a toml of the profile's, or the `toolchain.toml` of a package.
 The plan holds it resolved (`profile.toolchain`) and each build system translates it: CMake and
 meson from the `Toolchain`, GN's from the dotfile's `gnb_cc_toolchain` argument.
-Only GN needs a *style* (`gn/templates/styles/<style>.gni`): it knows the compiler's command
-lines and file names.
+Only GN needs a *style*: a builtin name (`gn/templates/styles/<style>.gni`) or a path to the
+toolchain's own .gni — it knows the compiler's command lines and file names.
 
 A toolchain says which tools to run, never what they build for: that is the profile's
 target (`plan/target.py`), and `check_target` makes sure the two agree.
@@ -17,6 +17,7 @@ from pathlib import Path
 from .. import GnbError
 from ..plan import target
 from ..plan.nodes import ProfileNode
+from ..plan.toolchain import Toolchain
 
 TEMPLATE_DIR = Path(__file__).resolve().parent / "gn" / "templates"
 STYLES_DIR = TEMPLATE_DIR / "styles"
@@ -36,6 +37,12 @@ def compiler_sysroot(cc: str) -> str:
     return str(Path(answer).resolve()) if answer and Path(answer).is_dir() else ""
 
 
+def style_file(toolchain: Toolchain) -> Path:
+    """The .gni the style names: a builtin by its name, else the path it already is."""
+    return STYLES_DIR / f"{toolchain.style}.gni" if toolchain.builtin_style \
+        else Path(toolchain.style)
+
+
 def check_target(profile: ProfileNode, out: Path) -> None:
     """Refuse a toolchain that cannot build what the profile targets.
 
@@ -45,9 +52,13 @@ def check_target(profile: ProfileNode, out: Path) -> None:
     host when the profile builds natively. Parts the machine string does not reveal are not
     checked. A toolchain with a sysroot builds for the target, so the profile must name one."""
     toolchain, profile_target = profile.toolchain, profile.target
-    if not (STYLES_DIR / f"{toolchain.style}.gni").is_file():
-        builtin = ", ".join(sorted(p.stem for p in STYLES_DIR.glob("*.gni")))
-        raise GnbError(f"toolchain {toolchain.name}: unknown style {toolchain.style!r} ({builtin})")
+    if not style_file(toolchain).is_file():
+        if toolchain.builtin_style:
+            builtin = ", ".join(sorted(p.stem for p in STYLES_DIR.glob("*.gni")))
+            raise GnbError(
+                f"toolchain {toolchain.name}: unknown style {toolchain.style!r} ({builtin})"
+            )
+        raise GnbError(f"toolchain {toolchain.name}: style file not found: {toolchain.style}")
     if toolchain.sysroot:
         sysroot = Path(toolchain.sysroot).resolve()
         if sysroot == out.resolve() or out.resolve() in sysroot.parents:

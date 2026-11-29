@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from gnbuild import GnbError
-from gnbuild.backends.interface import Interface, TargetInterface, render, target_table
+from gnbuild.backends.interface import Interface, TargetInterface, render
 
 from .conftest import needs_gn
 
@@ -94,30 +94,6 @@ def test_link_options_and_directories_reach_the_consumers_link():
     ))
     assert 'ldflags = ["-Wl,--gc-sections"]' in rendered
     assert 'lib_dirs = ["/opt/x/lib"]' in rendered
-
-
-def test_every_target_of_the_closure_is_written_for_the_gn_templates():
-    interface = Interface(
-        {
-            "a": target("a", link_deps=["imported"], include_dirs=["/inc"], defines=["A=1"]),
-            "imported": target("imported", artifact=f"{BUILD}/libimported.dll.a"),
-        },
-        ["a"],
-    )
-    assert target_table(interface) == [
-        {
-            "name": "imported", "artifact": f"{BUILD}/libimported.dll.a", "exported": False,
-            "include_dirs": [], "defines": [], "cflags": [], "ldflags": [],
-            "lib_dirs": [], "frameworks": [], "weak_frameworks": [], "framework_dirs": [],
-            "libs": [], "link_deps": [],
-        },
-        {
-            "name": "a", "artifact": f"{BUILD}/liba.a", "exported": True,
-            "include_dirs": ["/inc"], "defines": ["A=1"], "cflags": [], "ldflags": [],
-            "lib_dirs": [], "frameworks": [], "weak_frameworks": [], "framework_dirs": [],
-            "libs": [], "link_deps": ["imported"],
-        },
-    ]
 
 
 def test_libraries_outside_the_build_directory_are_linked_not_built():

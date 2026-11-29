@@ -1,7 +1,6 @@
 """Package cache layout: recipe snapshots, downloaded archives and extracted package sources."""
 
 import hashlib
-import re
 import shutil
 from pathlib import Path
 from urllib.parse import quote, unquote
@@ -57,7 +56,7 @@ class Cache:
 
     @staticmethod
     def _name(name: str) -> str:
-        if not re.fullmatch(utils.PACKAGE_NAME_RE, name):
+        if not utils.PACKAGE_NAME_RE.fullmatch(name):
             raise GnbError(f"invalid package name {name!r}")
         return name
 

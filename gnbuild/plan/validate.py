@@ -11,7 +11,7 @@ from . import target as platform_target
 from .toolchain import Toolchain
 
 # option keys (cmake -D / GN args): identifiers, uppercase allowed
-_OPTION_RE = r"[A-Za-z_][A-Za-z0-9_-]*"
+_OPTION_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 _SCALARS = (str, bool, int, float)  # float only reaches the request tables; a declared
 # option (the recipe's [versions.<key>.options] defaults) is bool/int/str/list, the types
 # gnb can merge
@@ -28,7 +28,7 @@ def table_fields(path: Path | str, where: str, table: object, allowed: set[str])
 
 
 def package_name(path: Path, name: object) -> str:
-    if not isinstance(name, str) or not re.fullmatch(utils.PACKAGE_NAME_RE, name):
+    if not isinstance(name, str) or not utils.PACKAGE_NAME_RE.fullmatch(name):
         raise GnbError(f"{path}: invalid package name {name!r}")
     return name
 
@@ -89,7 +89,7 @@ def options(path: Path | str, where: str, value: object) -> dict:
     if not isinstance(value, dict):
         raise GnbError(f"{path}: {where} must be a table")
     for key, val in value.items():
-        if not re.fullmatch(_OPTION_RE, str(key)):
+        if not _OPTION_RE.fullmatch(str(key)):
             raise GnbError(f"{path}: {where}: invalid option key {key!r}")
         if isinstance(val, dict):
             raise GnbError(f"{path}: {where}.{key}: nested tables are not supported")
@@ -149,7 +149,7 @@ def platform(path: Path, table: dict) -> platform_target.Target:
     if triple and not os_name:
         raise GnbError(f"{path}: [platform] triple needs os and cpu")
     if triple:
-        if not re.fullmatch(platform_target.TRIPLE_RE, triple):
+        if not platform_target.TRIPLE_RE.fullmatch(triple):
             raise GnbError(f"{path}: [platform] invalid triple {triple!r}")
         triple_cpu, triple_os = platform_target.classify(triple)
         for what, given, wanted in (("cpu", triple_cpu, cpu), ("os", triple_os, os_name)):

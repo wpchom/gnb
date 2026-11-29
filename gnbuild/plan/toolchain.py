@@ -6,11 +6,13 @@ the `toolchain.toml` beside a package recipe) are plain dicts;
 for: that is the profile's `Target`.
 """
 
+import re
 from dataclasses import dataclass, fields
 
 from .. import GnbError, utils
 
 REQUIRED_TOOLS = ("cc", "cxx", "ar")
+_BUILTIN_STYLE_RE = re.compile(r"[A-Za-z0-9_]+")
 
 
 @dataclass(frozen=True)
@@ -19,9 +21,19 @@ class Toolchain:
     cc: str
     cxx: str
     ar: str
-    style: str = "gcc"  # the GN file (templates/styles/<style>.gni) that knows the compiler
+    style: str = "gcc"  # a builtin GN style name, or a path to the toolchain's own .gni
     prefix: str = ""  # put before cc, cxx and ar
     sysroot: str = ""  # an absolute directory; "" = it declares none
+
+    @staticmethod
+    def builtin_style_of(style: str) -> bool:
+        """Whether a `style` value names a builtin style (not a path to a toolchain's own .gni)."""
+        return _BUILTIN_STYLE_RE.fullmatch(style) is not None
+
+    @property
+    def builtin_style(self) -> bool:
+        """Whether `style` is a builtin style's name (not a path to the toolchain's own .gni)."""
+        return Toolchain.builtin_style_of(self.style)
 
     @staticmethod
     def table_keys() -> tuple[str, ...]:

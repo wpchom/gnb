@@ -15,7 +15,7 @@ from pathlib import Path
 from . import GnbError, log
 
 # package/project names and launcher commands: lowercase, digits, _ . -; start alphanumeric
-PACKAGE_NAME_RE = r"[a-z0-9][a-z0-9_.-]*"
+PACKAGE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_.-]*")
 
 
 def ensure_ignored_dir(directory: Path) -> None:

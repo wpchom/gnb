@@ -21,7 +21,7 @@ from ...plan.nodes import PackageNode
 from .. import gntext
 from ..external import ExternalBackend
 from ..interface import Interface, TargetInterface, safe_name
-from ..toolchain import TEMPLATE_DIR
+from ..toolchain import TEMPLATE_DIR, style_file
 
 PACKAGE_DOTFILE = ".gn"  # in the node's build directory: this node's own `gn gen`
 GN_IDE_JSON = "project.json"  # gn gen --ide=json writes it under this name; gnb only reads
@@ -97,8 +97,8 @@ class GNBackend(ExternalBackend):
             f"  gnb_cc_launcher = {gntext.string(self.launcher)}",
             "  gnb_cc_toolchain = {",
             gntext.assignments({
-                "style": toolchain.style, "cc": toolchain.cc, "cxx": toolchain.cxx,
-                "ar": toolchain.ar, "prefix": toolchain.prefix,
+                "style_file": str(style_file(toolchain)), "cc": toolchain.cc,
+                "cxx": toolchain.cxx, "ar": toolchain.ar, "prefix": toolchain.prefix,
                 "sysroot": toolchain.sysroot,
             }, "toolchain", "    "),
             "  }",

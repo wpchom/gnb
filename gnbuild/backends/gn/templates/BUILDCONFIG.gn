@@ -17,9 +17,9 @@ declare_args() {
   # compiler launcher command ("" = none)
   gnb_cc_launcher = ""
 
-  # the profile's toolchain: the style (templates/styles/<name>.gni) knows the command
-  # lines; cc, cxx and ar name the tools, the prefix goes before them, and the sysroot
-  # is the toolchain's own ("" = none)
+  # the profile's toolchain: style_file holds the .gni that knows the command lines
+  # (a builtin one by name, or the toolchain's own); cc, cxx and ar name the tools,
+  # the prefix goes before them, and the sysroot is the toolchain's own ("" = none)
   gnb_cc_toolchain = {
   }
 
@@ -46,7 +46,7 @@ if (gnb_target_cpu != "") {
 }
 
 import("${gnb_builtin_dir}/package.gni")
-import("${gnb_builtin_dir}/styles/${gnb_cc_toolchain.style}.gni")
+import(gnb_cc_toolchain.style_file)
 
 set_default_toolchain("${gnb_builtin_dir}:profile_toolchain")
 

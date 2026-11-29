@@ -94,6 +94,7 @@ from pathlib import Path
 from .. import GnbError, utils
 from . import validate
 from .inputs import Dependency, Profile, Project, Recipe, RecipeVersion
+from .toolchain import Toolchain
 
 GNB_TOML = "gnb.toml"
 BUNDLED_PROFILE = Path(__file__).resolve().parent.parent / "profiles" / "none.toml"
@@ -101,7 +102,7 @@ BUILTIN_TOOLCHAINS = Path(__file__).resolve().parent.parent / "toolchains"
 TOOLCHAIN_FILE = "toolchain.toml"  # a package's toolchain, beside its gnb.toml
 HOST_TOOLCHAIN = "host"
 # toolchain spellings: `@package`, a builtin name, or a .toml path (relative or absolute)
-_TOOLCHAIN_RE = rf"@{utils.PACKAGE_NAME_RE}|([./]|[A-Za-z0-9_])[A-Za-z0-9_./-]*"
+_TOOLCHAIN_RE = re.compile(rf"@{utils.PACKAGE_NAME_RE.pattern}|([./]|[A-Za-z0-9_])[A-Za-z0-9_./-]*")
 
 
 def _read(path: Path) -> dict:
@@ -275,6 +276,8 @@ def load_toolchain(
         table = utils.expand_variables(table, variables)
     if table.get("sysroot"):
         table["sysroot"] = str(((base or path.parent) / table["sysroot"]).resolve())
+    if table.get("style") and not Toolchain.builtin_style_of(table["style"]):
+        table["style"] = str(((base or path.parent) / table["style"]).resolve())
     return table
 
 
@@ -298,11 +301,11 @@ def load_profile(path: Path | None) -> Profile:
 
     # name: the [profile] name field, else the filename stem
     name = str(table.get("name", "")) or path.stem
-    if name != path.stem and not re.fullmatch(utils.PACKAGE_NAME_RE, name):
+    if name != path.stem and not utils.PACKAGE_NAME_RE.fullmatch(name):
         raise GnbError(f"{path}: invalid profile name {name!r}")
 
     toolchain = str(table.get("toolchain", ""))
-    if toolchain and not re.fullmatch(_TOOLCHAIN_RE, toolchain):
+    if toolchain and not _TOOLCHAIN_RE.fullmatch(toolchain):
         raise GnbError(f"{path}: invalid toolchain {toolchain!r}")
 
     raw_launcher = table.get("launcher")
@@ -310,7 +313,7 @@ def load_profile(path: Path | None) -> Profile:
         launcher = None  # omitted: auto-detect (sccache, ccache)
     else:
         launcher = str(raw_launcher)  # "" disables the launcher
-    if launcher and not re.fullmatch(utils.PACKAGE_NAME_RE, launcher):
+    if launcher and not utils.PACKAGE_NAME_RE.fullmatch(launcher):
         raise GnbError(f"{path}: invalid launcher {launcher!r}")
 
     target = validate.platform(path, data.get("platform", {}))

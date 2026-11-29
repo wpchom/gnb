@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 from .. import GnbError
 
-TRIPLE_RE = r"[A-Za-z0-9_.]+(-[A-Za-z0-9_.]+)+"
+TRIPLE_RE = re.compile(r"[A-Za-z0-9_.]+(-[A-Za-z0-9_.]+)+")
 
 # first component of a machine string; matched in order, so longer names come first
 _CPU_NAMES = (
