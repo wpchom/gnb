@@ -91,6 +91,31 @@ class TestCMake:
         code, _, err = gnb(capsys, "config", "out", "-b", project)
         assert code == 2 and "nope" in err
 
+    def test_a_build_directory_of_another_environment_is_emptied(self, capsys, work):
+        # the evidence is the CMake cache itself, not a record of ours: a cache pinned
+        # to another compiler must not survive into the new configure
+        project = cmake_project(work)
+        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        cache = work / "out" / "packages" / "calc" / "build" / "CMakeCache.txt"
+        cache.write_text(cache.read_text().replace("/usr/bin/cc", "/another/tool/cc"))
+        marker = work / "out" / "packages" / "calc" / "build" / "leftover.txt"
+        marker.write_text("from an earlier configure\n")
+        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        assert not marker.exists()
+        assert "/usr/bin/cc" in cache.read_text()
+
+    def test_an_unreadable_cache_is_kept_and_reconfigured(self, capsys, work):
+        # no evidence is not evidence of a change: an unreadable cache stays, cmake
+        # itself refuses to change a compiler within it
+        project = cmake_project(work)
+        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        build = work / "out" / "packages" / "calc" / "build"
+        (build / "CMakeCache.txt").unlink()
+        marker = build / "leftover.txt"
+        marker.write_text("from an earlier configure\n")
+        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        assert marker.exists()
+
     def test_without_libs_every_library_built_by_default_is_exported(self, capsys, work):
         files = {
             **CMAKE_CALC,
@@ -332,6 +357,55 @@ class TestMeson:
         build(capsys, work / "out")
         assert program(work / "out") == "hello"
 
+    def test_a_build_directory_of_another_environment_is_emptied(self, capsys, work):
+        project = self.meson_project(work)
+        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        builddir = work / "out" / "packages" / "mesh" / "build"
+        recorded = builddir / "meson-info" / "intro-compilers.json"
+        introspection = json.loads(recorded.read_text())
+        for machine in introspection.values():  # a compiler another plan configured with
+            for entry in machine.values():
+                entry["exelist"] = ["/another/tool/cc"]
+        recorded.write_text(json.dumps(introspection))
+        marker = builddir / "leftover.txt"
+        marker.write_text("from an earlier configure\n")
+        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        assert not marker.exists()
+        build(capsys, work / "out")
+        assert program(work / "out") == "hello"
+
+    def test_a_cpp_only_package_keeps_its_build_directory(self, capsys, work):
+        # cpp-only once wiped the directory on every configure: the record's single
+        # list (cpp) never matched the c-only prediction
+        files = {
+            "meson.build": """project('mesh', 'cpp')
+greeting = get_option('greeting')
+mesh = static_library('mesh', 'mesh.cpp', include_directories: include_directories('include'),
+  cpp_args: ['-DGREETING="' + greeting + '"', '-DMESH_PRIV=1'])
+""",
+            "meson_options.txt": "option('greeting', type: 'string', value: 'hi')\n",
+            "include/mesh.h": "const char *mesh_greeting(void);\n",
+            "mesh.cpp": "#include \"mesh.h\"\nconst char *mesh_greeting(void) { return GREETING; }\n",
+        }
+        project = write_native_project(
+            work / "app",
+            {"mesh": {"files": files, "entry": "meson.build", "exports": MESH_EXPORTS}},
+            MESH_MAIN,
+        )
+        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        builddir = work / "out" / "packages" / "mesh" / "build"
+        marker = builddir / "leftover.txt"
+        marker.write_text("from an earlier configure\n")
+        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        assert marker.exists()
+        recorded = builddir / "meson-info" / "intro-compilers.json"
+        introspection = json.loads(recorded.read_text())
+        for entry in introspection["host"].values():
+            entry["exelist"] = ["/another/tool/c++"]
+        recorded.write_text(json.dumps(introspection))
+        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        assert not marker.exists()
+
     def test_exports_that_are_not_meson_libraries_are_reported(self, capsys, work):
         project = write_native_project(
             work / "app",
@@ -454,6 +528,32 @@ class TestCrossCompile:
         (work / "sysroot").mkdir()
         toolchain = work / "arm-tools.toml"
         toolchain.write_text(toolchain.read_text() + f'sysroot = "{work / "sysroot"}"\n')
+        assert gnb(capsys, "config", "out", "-b", project, "-p", arm)[0] == 0
+        assert not marker.exists()
+
+    @needs_meson
+    def test_changing_the_cross_toolchain_reconfigures_a_meson_package_from_scratch(
+        self, capsys, work, arm
+    ):
+        # the record is the *host* machine's compiler (the target's, in meson's words):
+        # a cross build's build machine never counts, so it changes with the toolchain
+        project = write_native_project(
+            work / "app",
+            {"mesh": {"files": MESON_MESH, "entry": "meson.build", "exports": MESH_EXPORTS}},
+            MESH_MAIN, "[versions.default.deps.mesh]\noptions = { greeting = \"hello\" }\n",
+        )
+        gnb(capsys, "config", "out", "-b", project, "-p", arm)
+        marker = work / "out" / "packages" / "mesh" / "build" / "marker"
+        marker.write_text("x")
+        toolchain = work / "arm-tools.toml"
+        wrapdir = work / "wrap-bin"
+        wrapdir.mkdir()
+        wrapper = wrapdir / "gcc"  # named for the compiler it is: meson detects by name
+        wrapper.write_text('#!/bin/sh\nexec arm-none-eabi-gcc "$@"\n')
+        wrapper.chmod(0o755)
+        toolchain.write_text(
+            f'cc = "{wrapper}"\ncxx = "arm-none-eabi-g++"\nar = "arm-none-eabi-ar"\n'
+        )
         assert gnb(capsys, "config", "out", "-b", project, "-p", arm)[0] == 0
         assert not marker.exists()
 
@@ -616,7 +716,7 @@ class TestCMakeFindsNothingOnTheHostWhenCrossBuilding:
         assert f'"--sysroot={sdk / "tcroot"}"' in (work / "out" / "toolchain.ninja").read_text()
         cache = (work / "out" / "packages" / "calc" / "build" / "CMakeCache.txt").read_text()
         assert f"CMAKE_SYSROOT:UNINITIALIZED={sdk / 'tcroot'}" in cache
-        assert f'gnb_toolchain_sysroot = "{sdk / "tcroot"}"' in (work / "out" / ".gn").read_text()
+        assert f'sysroot = "{sdk / "tcroot"}"' in (work / "out" / ".gn").read_text()
 
 
 @needs_emcc
@@ -766,7 +866,7 @@ class TestProject:
         gnb(capsys, "config", "out", "-b", project, "-p", profile)
         dotfile = (work / "out" / ".gn").read_text()
         assert 'gnb_project_profile = "p"' in dotfile and 'gnb_cc_launcher = ""' in dotfile
-        assert 'gnb_toolchain_style = "gcc"' in dotfile
+        assert 'style = "gcc"' in dotfile
         assert 'cflags = ["-Os", "-DQ=\\"x\\""]' in dotfile and "PROJ = true" in dotfile
         assert gnb(capsys, "build", work / "out")[0] == 0
 

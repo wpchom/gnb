@@ -56,8 +56,11 @@ def _uses_tools(method):
 
 
 class OutputDir:
-    def __init__(self, plan: Plan):
+    def __init__(self, plan: Plan, previous_options: dict[str, dict] | None = None):
         self.plan = plan
+        # what the plan this one replaces configured each package with: to unset the
+        # options it dropped (cmake's cache keeps them otherwise)
+        self.previous_options = previous_options or {}
         self.backends = {name: cls(plan) for name, cls in BACKENDS.items()}
 
     @property
@@ -225,7 +228,7 @@ class OutputDir:
         GN and write its `.cps`; the project itself is the last package, its `gn gen` like
         any GN package's.
 
-        Both things GN reads about the plan were written with it, before the sources were
+        Both things GN reads about the plan were written with it, before the sources are
         fetched — a package's own `gn gen` imports `BUILDCONFIG.gn` and so needs the
         toolchain and the scripts.
         """
@@ -235,7 +238,8 @@ class OutputDir:
         for name, node, backend in self.packages():
             with log.progress(f"configuring {name} ({backend.name})"):
                 configs = self._compile_configs(name, node)
-                backend.configure(name, node, configs)
+                dropped = sorted(set(self.previous_options.get(name, {})) - set(node.options))
+                backend.configure(name, node, configs, dropped=dropped)
                 if node.is_project:
                     continue
                 if backend.name in CPS_IN_PYTHON:

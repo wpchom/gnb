@@ -14,17 +14,14 @@ declare_args() {
   gnb_target_cpu = ""
   gnb_target_triple = ""
 
-  # the profile's toolchain: the style (templates/styles/<name>.gni) knows the command
-  # lines; cc, cxx, ar and the prefix name the tools; the sysroot is its own ("" = none)
-  gnb_toolchain_style = ""
-  gnb_toolchain_cc = ""
-  gnb_toolchain_cxx = ""
-  gnb_toolchain_ar = ""
-  gnb_toolchain_prefix = ""
-  gnb_toolchain_sysroot = ""
-
   # compiler launcher command ("" = none)
   gnb_cc_launcher = ""
+
+  # the profile's toolchain: the style (templates/styles/<name>.gni) knows the command
+  # lines; cc, cxx and ar name the tools, the prefix goes before them, and the sysroot
+  # is the toolchain's own ("" = none)
+  gnb_cc_toolchain = {
+  }
 
   # the profile's [configs]: cflags, defines, include_dirs, ...
   gnb_cc_configs = {
@@ -49,7 +46,7 @@ if (gnb_target_cpu != "") {
 }
 
 import("${gnb_builtin_dir}/package.gni")
-import("${gnb_builtin_dir}/styles/${gnb_toolchain_style}.gni")
+import("${gnb_builtin_dir}/styles/${gnb_cc_toolchain.style}.gni")
 
 set_default_toolchain("${gnb_builtin_dir}:profile_toolchain")
 

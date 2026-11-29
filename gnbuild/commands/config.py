@@ -4,7 +4,7 @@ import argparse
 import tomllib
 from pathlib import Path
 
-from .. import log
+from .. import GnbError, log
 from ..backends.project import OutputDir
 from ..package.cache import Cache
 from ..plan import Plan
@@ -77,8 +77,10 @@ class ConfigCommand(Command):
             configs=dict(args.configs), options=dict(args.options), cache=cache,
             directories=Plan.fetch_repos(args.projectdir, cache, settings), settings=settings,
         )
+        # read before the write below replaces it: what the plan this one replaces
+        # configured each package with
+        output = OutputDir(plan, _previous_options(args.outdir))
         path = plan.write()
-        output = OutputDir(plan)
         # the files GN reads follow from the plan alone, so they are written here,
         # before the sources are fetched — `--skip` and a failed configure both leave
         # GN a complete picture of the plan
@@ -89,3 +91,12 @@ class ConfigCommand(Command):
             output.configure()
         if args.verbose:
             _describe(plan)
+
+
+def _previous_options(outdir: str) -> dict[str, dict] | None:
+    """The per-package options of the plan already in `outdir`, if one is there."""
+    try:
+        plan = Plan.load(outdir)
+    except GnbError:
+        return None
+    return {name: node.options for name, node in plan.packages.items() if not node.is_project}

@@ -32,10 +32,14 @@ class BuildCommand(Command):
             return
         old = OutputDir(plan)
         old.check_configured()
+        # what the replaced plan configured each package with, to unset what it dropped
+        previous = {
+            name: node.options for name, node in plan.packages.items() if not node.is_project
+        }
         plan = plan.replan()  # before the clean: an invalid input must not cost a build
         old.clean()
         plan.write()
         plan.fetch_sources()
-        output = OutputDir(plan)
+        output = OutputDir(plan, previous)
         output.configure()
         output.build(args.jobs)

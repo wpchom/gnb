@@ -33,8 +33,49 @@ def cmake_value(value: object) -> str:
 class CMakeBackend(ExternalBackend):
     name = "cmake"
 
-    def extra_state(self, node: PackageNode) -> dict:
-        return {"options": sorted(node.options)}
+    CACHE_KEYS = (
+        "CMAKE_C_COMPILER", "CMAKE_CXX_COMPILER", "CMAKE_AR", "CMAKE_SYSROOT",
+        "CMAKE_C_COMPILER_LAUNCHER", "CMAKE_SYSTEM_NAME", "CMAKE_SYSTEM_PROCESSOR",
+    )
+
+    def configure_environment(self) -> tuple:
+        """The base environment plus the target in CMake's own words, as the cache
+        records them (see `recorded_environment`). The sysroot is left out unless the
+        build is a cross one: cmake's cache has it only then (see `_run_configure`)."""
+        target = self.plan.profile.target
+        return (*super().configure_environment(), self._target_words(target))
+
+    def recorded_environment(self, build: Path) -> tuple | None:
+        """The environment of an existing CMakeCache.txt: the values cmake pinned into it,
+        in the same shape as `environment`. A cache without the pinned values is not
+        evidence — None makes `configure` keep the directory, cmake itself refuses to
+        change a compiler within an existing cache."""
+        cache = build / "CMakeCache.txt"
+        try:
+            lines = cache.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeError):
+            return None
+        recorded = {}
+        for line in lines:
+            key, sep, value = line.partition(":")
+            if sep and key in self.CACHE_KEYS:
+                recorded[key] = value.partition("=")[2]
+        if "CMAKE_C_COMPILER" not in recorded:
+            return None
+        return (
+            recorded.get("CMAKE_C_COMPILER", ""), recorded.get("CMAKE_CXX_COMPILER", ""),
+            recorded.get("CMAKE_AR", ""), recorded.get("CMAKE_SYSROOT", ""),
+            recorded.get("CMAKE_C_COMPILER_LAUNCHER", ""),
+            (recorded.get("CMAKE_SYSTEM_NAME", ""), recorded.get("CMAKE_SYSTEM_PROCESSOR", "")),
+        )
+
+    @staticmethod
+    def _target_words(target) -> tuple[str, str]:
+        """The target as CMake names it, or empty words for a host build (a host cache
+        records no system keys at all)."""
+        if not target.cross:
+            return ("", "")
+        return (target.os_info.cmake, target.cpu_info.cmake)
 
     def flags(
         self, node: PackageNode, language_key: str, configs: dict | None = None
@@ -42,7 +83,7 @@ class CMakeBackend(ExternalBackend):
         return " ".join(self.compile_flags(node, language_key, configs))
 
     def _run_configure(
-        self, name: str, node: PackageNode, previous: dict, configs: dict | None = None
+        self, name: str, node: PackageNode, dropped: list[str], configs: dict | None = None
     ) -> None:
         source = Path(node.entry).parent
         toolchain, launcher = self.toolchain, self.launcher
@@ -57,7 +98,6 @@ class CMakeBackend(ExternalBackend):
             f"-DGNB_EXPORT_LIBS={cmake_value(self.declared_libs(node))}",
         ]
         # an option dropped from the plan keeps its old value in the CMake cache unless unset
-        dropped = sorted(set(previous.get("options", [])) - set(node.options))
         command += [f"-U{key}" for key in dropped]
         for lang in ("C", "CXX", "ASM"):
             command.append(f"-DCMAKE_{lang}_COMPILER_LAUNCHER={launcher}")

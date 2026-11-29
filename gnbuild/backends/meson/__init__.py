@@ -25,6 +25,7 @@ from pathlib import Path
 
 from ... import GnbError, backends, log, utils
 from ...plan.nodes import PackageNode
+from ...plan.target import CPUS, OSES, host
 from ..external import ExternalBackend
 from ..interface import Interface, TargetInterface
 from . import ast_parse
@@ -52,6 +53,8 @@ def meson_value(value: object) -> str:
 
 class MesonBackend(ExternalBackend):
     name = "meson"
+    # the languages gnb predicts; a record in a language gnb does not predict is not evidence
+    LANGUAGES = ("c", "cpp")
 
     def environment(self) -> dict:
         """Compilers for a native configure: meson reads CC, CXX and AR.
@@ -66,6 +69,55 @@ class MesonBackend(ExternalBackend):
             env[variable] = launcher + toolchain.executable(key)
         env["AR"] = toolchain.executable("ar")
         return env
+
+
+    def configure_environment(self) -> tuple:
+        """The environment the package will be configured with, in the shape meson's own
+        introspection records it: the *host* machine's C and C++ executable lists (launcher
+        included — the machine this profile builds for, or this host itself) and that
+        machine's words. The sysroot and the other tools travel in the cross file, whose
+        words the machine records stand for."""
+        target = self.plan.profile.target
+        cpu, os_name = (target.cpu, target.os) if target.cross else host()
+        machine = (OSES[os_name].meson, CPUS[cpu].meson) if cpu and os_name else ("", "")
+        launcher = [self.launcher] if self.launcher else []
+        return (
+            {
+                "c": tuple([*launcher, self.toolchain.executable("cc")]),
+                "cpp": tuple([*launcher, self.toolchain.executable("cxx")]),
+            },
+            *machine,
+        )
+
+    def recorded_environment(self, build: Path) -> tuple | None:
+        """The environment of an existing build directory: what meson itself recorded in
+        `meson-info/intro-compilers.json` (the host machine's executable lists, launcher
+        included) and `intro-machines.json` (the host machine words). A record that cannot
+        be read is not evidence — None keeps the directory and lets `meson setup
+        --reconfigure` decide."""
+        try:
+            compilers = json.loads(
+                (build / "meson-info" / "intro-compilers.json").read_text(encoding="utf-8")
+            )["host"]
+            exelists = {
+                lang: tuple(entry["exelist"])
+                for lang, entry in compilers.items()
+                if "exelist" in entry
+            }
+            machine = json.loads(
+                (build / "meson-info" / "intro-machines.json").read_text(encoding="utf-8")
+            )["host"]
+        except (OSError, ValueError, AttributeError, KeyError, TypeError):
+            return None
+        if set(compilers) - set(self.LANGUAGES) or not exelists:
+            return None
+        return (exelists, machine["system"], machine["cpu_family"])
+
+    def environment_matches(self, recorded) -> bool:
+        """A directory's languages are the project's own; the plan predicts them all, so only
+        the recorded ones are compared."""
+        predicted = self.configure_environment()[0]
+        return all(predicted[lang] == exelist for lang, exelist in recorded[0].items())
 
     def cross_flags(self) -> list[str]:
         """What the profile's triple and the toolchain's sysroot add to every compile and link
@@ -108,8 +160,10 @@ class MesonBackend(ExternalBackend):
         return [*self.cross_flags(), *self.compile_flags(node, language_key, configs)]
 
     def _run_configure(
-        self, name: str, node: PackageNode, previous: dict, configs: dict | None = None
+        self, name: str, node: PackageNode, dropped: list[str], configs: dict | None = None
     ) -> None:
+        """Meson's own `setup` is idempotent, and options are re-set every time; `dropped`
+        needs no unsetting here."""
         source = Path(node.entry).parent
         command = [backends.require_tool("meson"), "setup"]
         if (Path(node.builddir) / "meson-private").is_dir():

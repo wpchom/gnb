@@ -6,10 +6,8 @@ to configure the build system and how to read the interface back (CMake: an inje
 reports it; meson: introspection plus the recipe's `exports`; GN: `gn desc`).
 """
 
-import json
 import shutil
 from abc import abstractmethod
-from dataclasses import astuple
 from pathlib import Path
 
 from .. import GnbError, backends, log, utils
@@ -19,7 +17,6 @@ from ..plan.toolchain import Toolchain
 from . import BuildBackend, cps, interface, toolchain
 
 RUNNER = Path(__file__).resolve().parent / "runner.py"
-STATE_FILE = "gnb.json"
 GN_PROJECT_PRODUCTS = ("obj", "build.ninja", "build.ninja.d", "toolchain.ninja")
 
 
@@ -44,11 +41,11 @@ class ExternalBackend(BuildBackend):
 
     @abstractmethod
     def _run_configure(
-        self, name: str, node: PackageNode, previous: dict, configs: dict | None = None
+        self, name: str, node: PackageNode, dropped: list[str], configs: dict | None = None
     ) -> None:
         """Run the build system's configure step into `node.builddir`.
 
-        `previous` is the state recorded by the last configure (see `extra_state`);
+        `dropped` are the option keys an earlier configure set and the plan no longer has;
         `configs` is the merged compile table the configure loop computed."""
         raise NotImplementedError
 
@@ -100,49 +97,59 @@ class ExternalBackend(BuildBackend):
         parts += [f"-I{path}" for path in configs.get("include_dirs", [])]
         return [str(part) for part in parts]
 
-    def state(self) -> dict:
-        """What the settings that cannot change in an existing build directory looked like."""
-        return {
-            "toolchain": [
-                *(self.toolchain.executable(key) for key in ("cc", "cxx", "ar")),
-                self.toolchain.sysroot,
-            ],
-            "launcher": self.launcher,
-            "target": list(astuple(self.plan.profile.target)),
-        }
+    def configure_environment(self) -> tuple:
+        """The environment the package will be configured with, as comparable values:
+        the three executables, the sysroot and the launcher. Target words differ per
+        build system, so backends that need them extend this pair (see cmake, meson)."""
+        cross = self.plan.profile.cross
+        return (
+            self.toolchain.executable("cc"), self.toolchain.executable("cxx"),
+            self.toolchain.executable("ar"), self.toolchain.sysroot if cross else "",
+            self.launcher,
+        )
 
-    def configure(self, name: str, node: PackageNode, configs: dict | None = None) -> None:
+    def recorded_environment(self, build: Path) -> tuple | None:
+        """The environment the existing build directory was configured with, read from what
+        the build system itself recorded there — or None when nothing readable is. Derived
+        classes whose build system keeps no such record return None: they have nothing an
+        environment change could corrupt."""
+        return None
+
+    def environment_matches(self, recorded) -> bool:
+        """Whether `recorded` is what `configure_environment` would produce now."""
+        return recorded == self.configure_environment()
+
+    def configure(
+        self, name: str, node: PackageNode, configs: dict | None = None, *,
+        dropped: list[str] = (),
+    ) -> None:
         """Prepare the package's build directory; `configs` is the merged table the configure
-        loop computed (see `OutputDir._compile_configs`)."""
+        loop computed (see `OutputDir._compile_configs`), `dropped` the option keys an
+        earlier configure set and the plan no longer has.
+
+        A build directory configured for another environment is emptied first: cmake and
+        meson cannot change compilers within an existing one. The evidence is the build
+        system's own record (see `recorded_environment`), not one of ours — a directory
+        configured by other means carries its own truth."""
         if not Path(node.entry).is_file():
             raise GnbError(f"package {name!r}: {node.entry} not found")
         build = Path(node.builddir)
-        state_file = build / STATE_FILE
-        previous: dict = {}
-        if state_file.is_file():
-            try:
-                previous = json.loads(state_file.read_text(encoding="utf-8"))
-            except ValueError:
-                previous = {}
-        wanted = self.state()
-        if previous and {k: previous.get(k) for k in wanted} != wanted:
-            log.debug(f"{name}: toolchain changed, starting from an empty build directory")
-            self._clear_build_directory(node, build)
-            previous = {}
+        recorded = self.recorded_environment(build) if build.is_dir() else None
+        if recorded is not None and not self.environment_matches(recorded):
+            log.debug(f"{name}: environment changed, starting from an empty build directory")
+            self.clear_build_directory(node, build)
         build.mkdir(parents=True, exist_ok=True)
         self._interfaces.pop(name, None)
         self._cps.pop(name, None)
-        self._run_configure(name, node, previous, configs)
-        utils.atomic_write(state_file, json.dumps({**wanted, **self.extra_state(node)}) + "\n")
+        self._run_configure(name, node, list(dropped), configs)
 
-
-    def _clear_build_directory(self, node: PackageNode, build: Path) -> None:
-        """Empty the build directory for a configure from scratch. The project's is
-        the output directory itself, which also holds the plan files and the
-        packages' own builds: only what its `gn gen` produced is cleared (it
-        writes all of it again)."""
+    def clear_build_directory(self, node: PackageNode, build: Path) -> None:
+        """Empty a build directory for a configure from scratch. The project's is the
+        output directory itself, which also holds the plan files and the packages' own
+        builds: only what its `gn gen` produced is cleared (it writes all of it again)."""
         if not node.is_project:
-            shutil.rmtree(build)
+            if build.is_dir():
+                shutil.rmtree(build)
             return
         for product in GN_PROJECT_PRODUCTS:
             path = build / product
@@ -150,10 +157,6 @@ class ExternalBackend(BuildBackend):
                 shutil.rmtree(path)
             elif path.exists() or path.is_symlink():
                 path.unlink()
-
-    def extra_state(self, node: PackageNode) -> dict:
-        """More state to remember for the next configure (e.g. the option keys that were set)."""
-        return {}
 
     def render_registration(self, name: str, node: PackageNode) -> str:
         """The registration `BUILD.gn`, rendered from the `.cps` the configure wrote —

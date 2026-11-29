@@ -1,12 +1,12 @@
 # The profile's toolchain, as gnb resolved it, arrives in the default_args
-# (`gnb_toolchain_*`); the style (styles/<style>.gni) defines `gnb_toolchain`.
+# (`gnb_cc_toolchain`); the style (styles/<style>.gni) defines `gnb_toolchain`.
 
 gnb_toolchain("profile_toolchain") {
-  cc = gnb_toolchain_cc
-  cxx = gnb_toolchain_cxx
-  ar = gnb_toolchain_ar
-  prefix = gnb_toolchain_prefix
-  sysroot = gnb_toolchain_sysroot
+  cc = gnb_cc_toolchain.cc
+  cxx = gnb_cc_toolchain.cxx
+  ar = gnb_cc_toolchain.ar
+  prefix = gnb_cc_toolchain.prefix
+  sysroot = gnb_cc_toolchain.sysroot
 }
 
 config("profile_config") {
