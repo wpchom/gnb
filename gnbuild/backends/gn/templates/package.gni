@@ -53,18 +53,11 @@ template("gnb_package") {
 #     args = [ ... ]
 #   }
 #
-# The package is looked up in `gnb_packages_info`.
+# The package's own `info.gni` (written by `gnb config` beside its registration) names
+# the directory its scripts run from.
 
 template("gnb_action") {
-  _srcdir = ""
-  foreach(_package, gnb_packages_info.packages) {
-    if (_package.name == invoker.package) {
-      _srcdir = _package.srcdir
-    }
-  }
-  assert(_srcdir != "",
-         "gnb_action(\"$target_name\"): package ${invoker.package} is not a package of this " +
-             "plan; run `gnb config` again if it was just added")
+  import("${gnb_output_dir}/packages/${invoker.package}/info.gni")
   action(target_name) {
     forward_variables_from(invoker,
                            "*",
@@ -72,14 +65,14 @@ template("gnb_action") {
                              "package",
                              "script",
                            ])
-    script = _srcdir + "/" + invoker.script
+    script = gnb_pkg_info.srcdir + "/" + invoker.script
   }
 }
 
-# The scripts that packages ship (the recipe's `scripts`, GN files), dependencies first, are
-# imported here so every BUILD.gn can call their templates. The list comes from
-# `gnb_packages_info`.
+# The scripts that packages ship (the recipe's `scripts`, GN files), dependencies first,
+# are imported here so every BUILD.gn can call their templates. The list travels in the
+# dotfile's default_args.
 
-foreach(_gnb_pkg_script, gnb_packages_info.scripts) {
+foreach(_gnb_pkg_script, gnb_pkg_scripts) {
   import(_gnb_pkg_script)
 }

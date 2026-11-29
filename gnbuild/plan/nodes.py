@@ -6,7 +6,7 @@ from typing import ClassVar
 
 from .. import GnbError, utils
 from . import validate
-from .inputs import Profile, Project
+from .inputs import Project
 from .target import Target
 from .toolchain import Toolchain
 
@@ -80,40 +80,29 @@ class ProjectNode(_Node):
     version: str
     repos: list[str]
     deps: list[str]
-    configs: dict  # merged: profile, gnb.toml and the overrides, variables expanded
-    options: dict
     config_overrides: dict  # the `--configs`/`--options` of `gnb config`, kept to plan again
     option_overrides: dict
     _types: ClassVar = {
         "root": str, "builddir": str, "name": str, "version": str,
-        "repos": list, "deps": list, "configs": dict, "options": dict,
+        "repos": list, "deps": list,
         "config_overrides": dict, "option_overrides": dict,
     }
     _string_lists: ClassVar = ("repos", "deps")
 
     def check(self, where: str) -> None:
-        validate.configs(where, "configs", self.configs)
-        validate.options(where, "options", self.options)
         validate.configs(where, "config_overrides", self.config_overrides)
         validate.options(where, "option_overrides", self.option_overrides)
 
     @classmethod
     def from_inputs(
-        cls, root: Path, out: Path, project: Project, profile: Profile,
-        config_overrides: dict, option_overrides: dict,
+        cls, root: Path, out: Path, project: Project, config_overrides: dict,
+        option_overrides: dict,
     ) -> "ProjectNode":
-        """The project of a plan: its configs and options are the profile's and gnb.toml's with
-        the overrides on top (kept, to plan again), variables expanded."""
-        values = {"project_dir": str(root), "srcdir": str(root), "version": project.version}
+        """The project of a plan. Its merged configs/options live on its package node (the
+        solver puts them there); only the overrides are kept here, to plan again."""
         return cls(
             root=str(root), builddir=str(out), name=project.name, version=project.version,
             repos=project.repos, deps=list(project.deps),
-            configs=utils.expand_variables(
-                {**profile.configs, **project.configs, **config_overrides}, values
-            ),
-            options=utils.expand_variables(
-                {**project.options, **profile.options, **option_overrides}, values
-            ),
             config_overrides=config_overrides, option_overrides=option_overrides,
         )
 

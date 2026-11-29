@@ -196,7 +196,7 @@ Only GN needs the `style`: `gnbuild/backends/gn/templates/styles/<style>.gni` kn
 <outdir>/                              # the output directory (GN's build directory)
   .gn  args.gn  build.json          # GN dotfile (written by gnb), GN's args.gn, the plan
   build.ninja  toolchain.ninja  obj/ ...
-  packages.json                    # what the GN templates ask: packages, their scripts
+  packages/<name>/info.gni           # what the GN templates ask about one package
   packages/<name>/BUILD.gn          # registration of one package with the GN build
   packages/<name>/build/.gn         # the .gn of a GN package's own build
   packages/<name>/build/            # the package's own build directory

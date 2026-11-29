@@ -34,8 +34,9 @@ def test_cli_overrides_reach_the_project_only(app, tmp_path):
         app, tmp_path / "out", configs={"cflags": ["-g"]}, options={"K": True},
         cache=tmp_path / "cache",
     )
-    assert plan.project.configs == {"cflags": ["-g"]}
-    assert plan.project.options == {"K": True}
+    # the merged configs/options live on the project's own package node
+    assert plan.packages["app"].configs == {"cflags": ["-g"]}
+    assert plan.packages["app"].options == {"K": True}
     assert plan.packages["lib"].options == {}
 
 
@@ -288,9 +289,9 @@ class TestWriteAndLoad:
 
     def test_changed_plan_replaces_the_file(self, plan):
         plan.write()
-        plan.project.options["NEW"] = 1
+        plan.packages["app"].options["NEW"] = 1
         plan.write()
-        assert Plan.load(plan.project.builddir).project.options == {"NEW": 1}
+        assert Plan.load(plan.project.builddir).packages["app"].options == {"NEW": 1}
 
     def test_json_is_deterministic_and_sorted(self, plan):
         text = plan.dumps()

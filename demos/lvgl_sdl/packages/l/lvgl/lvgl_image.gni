@@ -36,21 +36,14 @@
 
 template("lvgl_image") {
   # the lvgl package of the plan: where its wrappers are, and the project's lv_conf.h
-  _package = {
-  }
-  foreach(_candidate, gnb_packages_info.packages) {
-    if (_candidate.name == "lvgl") {
-      _package = _candidate
-    }
-  }
-  assert(defined(_package.pkgdir), "lvgl_image(\"$target_name\"): the plan has no lvgl package")
+  import("${gnb_output_dir}/packages/lvgl/info.gni")
   _conf = ""
-  foreach(_option, _package.options) {
+  foreach(_option, gnb_pkg_info.options) {
     if (_option[0] == "LV_BUILD_CONF_PATH") {
       _conf = _option[1]
     }
   }
-  _wrapper = _package.pkgdir + "/lvgl_image.py"
+  _wrapper = gnb_pkg_info.pkgdir + "/lvgl_image.py"
   _output = "$target_gen_dir/$target_name"
   _converted = []
   _names = []
@@ -87,7 +80,7 @@ template("lvgl_image") {
         "--conf",
         _conf,
         "--lvgl",
-        _package.srcdir,
+        gnb_pkg_info.srcdir,
         "--depfile",
         rebase_path(depfile, root_build_dir),
         "--output",

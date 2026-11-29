@@ -29,12 +29,12 @@ declare_args() {
   # the profile's [configs]: cflags, defines, include_dirs, ...
   gnb_cc_configs = {
   }
-}
 
-# What gnb knows about the plan's packages (their scripts and source directories), in the
-# file `gnb config` writes. Read here, once per `gn gen`, so no other GN file has to look at
-# it: they use this variable.
-gnb_packages_info = read_file("${gnb_output_dir}/packages.json", "json")
+  # the scripts the plan's packages ship (their recipes' `scripts`, GN files),
+  # dependencies first; imported in package.gni, so every BUILD.gn can call their
+  # templates
+  gnb_pkg_scripts = []
+}
 
 # GN does not set these itself
 if (gnb_target_os != "") {

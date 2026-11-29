@@ -82,6 +82,12 @@ class GNBackend(ExternalBackend):
             "gnb_toolchain_cxx": profile.toolchain.cxx,
             "gnb_toolchain_ar": profile.toolchain.ar,
             "gnb_cc_launcher": self.launcher,
+            # the scripts the plan's packages ship, dependencies first — imported once,
+            # in BUILDCONFIG, so every BUILD.gn can call their templates (the project's
+            # own scripts included: it is a package of the plan too)
+            "gnb_pkg_scripts": [
+                item for name in self.plan.order for item in self.plan.packages[name].scripts
+            ],
         }
         config_lines = gntext.assignments(configs, "configs", "    ")
         option_lines = gntext.assignments(options, "GN build arguments")

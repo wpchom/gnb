@@ -179,8 +179,8 @@ class TestConfig:
             "--configs", 'cflags=["-g"]', "--options", "DEBUG=true",
         )
         plan = Plan.load(work / "out")
-        assert code == 0 and plan.project.configs == {"cflags": ["-g"]}
-        assert plan.project.options == {"DEBUG": True}
+        assert code == 0 and plan.packages["app"].configs == {"cflags": ["-g"]}
+        assert plan.packages["app"].options == {"DEBUG": True}
 
     @pytest.mark.parametrize("flag, value", [("--configs", "novalue"), ("--options", "K=[")])
     def test_malformed_overrides_are_usage_errors(self, work, project, flag, value):
@@ -223,7 +223,7 @@ class TestBuild:
         code, _, _ = gnb(capsys, "build", "out", "-c")
         plan = Plan.load(work / "out")
         assert code == 0 and calls == ["clean", "build"]
-        assert "extra" in plan.packages and plan.project.configs["cflags"] == ["-DX"]
+        assert "extra" in plan.packages and plan.packages["app"].configs["cflags"] == ["-DX"]
         assert gnb(capsys, "build", "out")[0] == 0  # the new plan matches the inputs
 
     def test_clean_plans_again_with_the_download_settings_config_recorded(

@@ -364,12 +364,13 @@ class TestMeson:
         assert mesh["type"] == "archive" and cps["default_components"] == ["mesh"]
 
     @pytest.mark.parametrize("value", ["0.5", "3000000000"])
-    def test_a_number_gn_cannot_read_is_written_as_text(self, capsys, work, value):
-        # GN's read_file fails the whole file on a float and on an integer beyond its 32 bits
+    def test_a_number_json_cannot_hold_is_written_as_a_gn_literal(self, capsys, work, value):
+        # a float and an integer beyond 32 bits are GN literals now: `info.gni` is GN
+        # text, not JSON, so GN takes both natively
         project = self.meson_project(work, f"[versions.default.deps.mesh]\noptions = {{ greeting = {value} }}\n")
         assert gnb(capsys, "config", "out", "-b", project)[0] == 0
-        written = json.loads((work / "out" / "packages.json").read_text())
-        assert written["packages"][0]["options"] == [["greeting", value]]
+        info = (work / "out" / "packages" / "mesh" / "info.gni").read_text()
+        assert f'["greeting", {value}]' in info
 
     def test_meson_must_be_installed(self, capsys, work, monkeypatch):
         project = self.meson_project(work)
@@ -443,7 +444,7 @@ class TestCrossCompile:
         arm.write_text(arm.read_text().replace('cpu = "arm"', 'cpu = "arm64"'))
         code, _, err = gnb(capsys, "config", "out", "-b", cmake_project(work), "-p", arm)
         assert code == 2 and "arm-none-eabi-gcc builds for arm-none-eabi (cpu arm)" in err
-        assert not (work / "out" / "packages").exists()
+        assert not list((work / "out" / "packages").glob("*/BUILD.gn"))  # nothing registered
 
     def test_changing_the_target_reconfigures_a_package_from_scratch(self, capsys, work, arm):
         project = cmake_project(work)
@@ -740,7 +741,8 @@ class TestProject:
             work / "app", {"calc": {"files": CMAKE_CALC, "entry": "CMakeLists.txt"}}, CALC_MAIN
         )
         gnb(capsys, "config", "out", "-b", project, "--skip")
-        assert not (work / "out" / "packages").exists()  # nothing is registered
+        # nothing is registered or generated, but the plan's packages each got an info.gni
+        assert not list((work / "out" / "packages").glob("*/BUILD.gn"))
         assert not (work / "out" / ".gn").exists()
 
     def test_config_with_skip_still_writes_what_the_plan_says(self, capsys, work):
@@ -749,9 +751,10 @@ class TestProject:
             work / "app", {"calc": {"files": CMAKE_CALC, "entry": "CMakeLists.txt"}}, CALC_MAIN
         )
         assert gnb(capsys, "config", "out", "-b", project, "--skip")[0] == 0
-        written = json.loads((work / "out" / "packages.json").read_text())
-        assert [package["name"] for package in written["packages"]] == ["calc", "app"]
-        assert written["scripts"] == []
+        info = (work / "out" / "packages" / "calc" / "info.gni").read_text()
+        assert 'name = "calc"' in info
+        assert not (work / "out" / "packages" / "app" / "info.gni").exists()  # the project: none
+        assert not (work / "out" / ".gn").exists()  # the dotfile is configure's own
 
     def test_the_dotfile_carries_the_profile_and_project_arguments(self, capsys, work):
         project = write_native_project(work / "app", {}, "int main(void){return 0;}\n")
@@ -1007,22 +1010,26 @@ class TestPackageGni:
 
     def test_a_template_can_ask_for_what_the_plan_says_about_a_package(self, capsys, work):
         gnb(capsys, "config", "out", "-b", self.project(work))
-        written = json.loads((work / "out" / "packages.json").read_text())
-        kit, project = written["packages"]
-        assert kit == {
-            "name": "kit",
-            "srcdir": str(work / "kit"),
-            "pkgdir": str(work / "app" / "packages" / "k" / "kit"),
-            "options": [],
-        }
-        assert project["name"] == "app" and project["options"] == []
-        assert "kit" not in (work / "out" / ".gn").read_text()
-        assert written["scripts"] == [str(work / "app" / "packages" / "k" / "kit" / "conv.gni")]
+        info = (work / "out" / "packages" / "kit" / "info.gni").read_text()
+        assert 'name = "kit"' in info
+        assert f'srcdir = "{work / "kit"}"' in info
+        assert f'pkgdir = "{work / "app" / "packages" / "k" / "kit"}"' in info
+        assert "options = []" in info
+        assert not (work / "out" / "packages" / "app" / "info.gni").exists()  # the project: none
+        # only the scripts' path names the package; nothing else in the dotfile does
+        dotfile = (work / "out" / ".gn").read_text()
+        kit_scripts = str(work / "app" / "packages" / "k" / "kit" / "conv.gni")
+        assert (
+            "kit" not in dotfile
+            .replace(f'"{work / "kit"}"', "")
+            .replace(kit_scripts, "")
+        )
+        assert f'gnb_pkg_scripts = ["{kit_scripts}"]' in dotfile
 
     def test_the_build_is_regenerated_when_the_output_info_changes(self, capsys, work):
         gnb(capsys, "config", "out", "-b", self.project(work))
-        info = work / "out" / "packages.json"
-        info.write_text(info.read_text().replace('"srcdir"', '"srcdir "'))
+        info = work / "out" / "packages" / "kit" / "info.gni"
+        info.write_text(info.read_text().replace("srcdir", "srcdir "))
         stamp = (work / "out" / "build.ninja.stamp").stat().st_mtime
         os.utime(info, (stamp + 2, stamp + 2))  # newer than gn gen's stamp, not in its tick
         result = subprocess.run(["ninja", "-C", work / "out", "-n"], capture_output=True, text=True)

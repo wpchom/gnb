@@ -2,8 +2,8 @@
 
     <out>/.gn                       the project's own GN dotfile (written by `configure`)
     <out>/build.json               the plan (`gnb build`/`gnb config` replan from it)
-    <out>/packages.json            the packages' scripts, sources and options
-                                  (GN reads it as `gnb_packages_info`)
+    <out>/packages/<name>/info.gni what GN asks about one package (`gnb_action` and the
+                                  package's own templates import it)
     <out>/packages/<name>/BUILD.gn registration of one package with the GN build
     <out>/packages/<name>/cps/<name>.cps the package's interface, a standard CPS document
     <out>/packages/<name>/build/   the package's own build directory (its `.gn` lives there)
@@ -21,7 +21,7 @@ from .. import GnbError, log, utils
 from ..backends import cps
 from ..plan import Plan
 from ..plan.nodes import PackageNode
-from . import BuildBackend, toolchain
+from . import BuildBackend, gntext, toolchain
 from .cps import CPS_SUBDIR
 from .cmake import CMakeBackend
 from .gn import GNBackend
@@ -33,65 +33,16 @@ BACKENDS = {
     "prebuilt": PrebuiltBackend,
 }
 
-
-# The one file GN reads about the plan: the packages' scripts, source directories and
-# options (`<out>/packages.json`, written as soon as the plan is). The toolchain travels
-# in the dotfile's default_args (`gnb_toolchain_*`). `build.json` stays the record `gnb
-# build`/`gnb config` replan from, and GN never reads it.
-PACKAGES_FILE = Path("packages.json")
 # the backends whose `.cps` Python writes after configure; cmake's is written by the
 # script gnb injects into its configure, so Python must not write it again
 CPS_IN_PYTHON = ("gn", "prebuilt", "meson")
 
-import functools
-import json
-import os
-import time
-from collections.abc import Iterator
-from contextlib import contextmanager
-from pathlib import Path
-
-from .. import GnbError, log, utils
-from ..backends import cps
-from ..plan import Plan
-from ..plan.nodes import PackageNode
-from . import BuildBackend, toolchain
-from .cps import CPS_SUBDIR
-from .cmake import CMakeBackend
-from .gn import GNBackend
-from .meson import MesonBackend
-from .prebuilt import PrebuiltBackend
 
 BACKENDS = {
     "gn": GNBackend, "cmake": CMakeBackend, "meson": MesonBackend,
     "prebuilt": PrebuiltBackend,
 }
 
-
-# The one file GN reads about the plan: the packages' scripts, source directories and
-# options (`<out>/packages.json`, written as soon as the plan is). The toolchain travels
-# in the dotfile's default_args (`gnb_toolchain_*`). `build.json` stays the record `gnb
-# build`/`gnb config` replan from, and GN never reads it.
-PACKAGES_FILE = Path("packages.json")
-# the backends whose `.cps` Python writes after configure; cmake's is written by the
-# script gnb injects into its configure, so Python must not write it again
-CPS_IN_PYTHON = ("gn", "prebuilt", "meson")
-
-
-def _gn_value(value: object) -> object:
-    """A value as GN's `read_file` takes it: a float, and an integer beyond its 32 bits,
-    become their text. GN fails the whole file on either, not on the offending value
-    alone, so there is nothing to fall back on; a template that needs the number back
-    parses the text."""
-    if isinstance(value, list):
-        return [_gn_value(item) for item in value]
-    if isinstance(value, bool) or isinstance(value, str):
-        return value
-    if isinstance(value, int):
-        return value if -(2**31) <= value < 2**31 else str(value)
-    if isinstance(value, float):
-        return str(value)
-    return value
 
 def _uses_tools(method):
     """Run an `OutputDir` method with its binary packages on PATH."""
@@ -113,33 +64,25 @@ class OutputDir:
     def gn(self) -> GNBackend:
         return self.backends["gn"]
 
-    def packages_info(self) -> dict:
-        """`<out>/packages.json`: the scripts the packages ship (dependency order) and
-        per package its source directory and its recipe directory — the `pkgdir` is what
-        a recipe's own `.gni` templates need (`lvgl_image.gni` finds its wrapper script
-        beside the recipe), the `srcdir` what `gnb_action` runs a script against."""
-        return {
-            "scripts": [
-                item for name in self.plan.order for item in self.plan.packages[name].scripts
-            ],
-            "packages": [
-                {
-                    "name": name,
-                    "srcdir": node.root,
-                    "pkgdir": str(Path(node.recipe).parent),
-                    # a list of pairs, not a table: option keys are arbitrary
-                    # (`LV_BUILD_CONF_PATH`), and GN refuses a JSON scope key that
-                    # is not an identifier
-                    "options": [
-                        # GN's reader takes neither a float nor an integer beyond
-                        # 32 bits, so anything not an int that fits is written as text
-                        [key, _gn_value(value)] for key, value in node.options.items()
-                    ],
-                }
-                for name in self.plan.order
-                for node in (self.plan.packages[name],)
-            ],
-        }
+    def package_info(self, name: str, node: PackageNode) -> str:
+        """One package's `info.gni`: the GN text of `gnb_pkg_info` — its source directory
+        (what `gnb_action` runs a script against), its recipe directory (what the recipe's
+        own templates need, `lvgl_image.gni` finds its wrapper script beside the recipe)
+        and its options (a list of pairs, not a scope: option keys are arbitrary,
+        `LV_BUILD_CONF_PATH`, and GN refuses a scope key that is not an identifier)."""
+        options = [
+            f"[{gntext.literal(key)}, {gntext.literal(value)}]"
+            for key, value in node.options.items()
+        ]
+        return (
+            "# Generated by gnb config; do not edit.\n"
+            "gnb_pkg_info = {\n"
+            f"  name = {gntext.literal(name)}\n"
+            f"  srcdir = {gntext.literal(node.root)}\n"
+            f"  pkgdir = {gntext.literal(str(Path(node.recipe).parent))}\n"
+            f"  options = [{', '.join(options)}]\n"
+            "}\n"
+        )
 
     def _cps_path(self, name: str, node: PackageNode) -> Path:
         """Where the `.cps` of a package lives, whichever backend wrote it."""
@@ -264,18 +207,17 @@ class OutputDir:
             backend.package_dir(name), f"package {name!r}",
         )
 
-    def write_packages_info(self) -> None:
-        """Write `<out>/packages.json`; it depends on the plan alone, so it is written
+    def write_package_info(self) -> None:
+        """Write every package's `info.gni`; it depends on the plan alone, so it is written
         as soon as the plan is — a `gnb config --skip`, or a package that fails to
-        configure, still leaves GN a complete picture of the plan."""
-        self._write_json(PACKAGES_FILE, self.packages_info())
-
-    def _write_json(self, relative: Path, value: dict) -> None:
-        path = self.gn.outdir / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        utils.atomic_write(
-            path, json.dumps(value, indent=2, ensure_ascii=False) + "\n"
-        )
+        configure, still leaves GN a complete picture of the plan. The project itself gets
+        none: nothing registers it with GN, so nothing imports one."""
+        for name, node in self.plan.packages.items():
+            if node.is_project:
+                continue
+            path = self.gn.outdir / "packages" / name / "info.gni"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            utils.atomic_write(path, self.package_info(name, node))
 
     @_uses_tools
     def configure(self) -> None:
@@ -283,9 +225,9 @@ class OutputDir:
         GN and write its `.cps`; the project itself is the last package, its `gn gen` like
         any GN package's.
 
-        Both files GN reads were written with the plan, before the sources were fetched —
-        a package's own `gn gen` imports `BUILDCONFIG.gn` and so needs the toolchain and
-        the scripts.
+        Both things GN reads about the plan were written with it, before the sources were
+        fetched — a package's own `gn gen` imports `BUILDCONFIG.gn` and so needs the
+        toolchain and the scripts.
         """
 
         toolchain.check_target(self.plan.profile, self.gn.outdir)

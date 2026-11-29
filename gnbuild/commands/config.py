@@ -25,9 +25,7 @@ def _describe(plan: Plan) -> None:
     profile, project = plan.profile, plan.project
     log.result(f"profile  {profile.name} ({profile.path}) toolchain={profile.toolchain.name}")
     log.result(f"project  {project.name or '(unnamed)'} {project.version} root={project.root}")
-    log.result(f"  configs: {project.configs}")
-    log.result(f"  options: {project.options}")
-    for name in plan.order:
+    for name in plan.order:  # the project itself is the last: its configs/options show here too
         package = plan.packages[name]
         log.result(
             f"package  {name}@{package.version} kind={package.kind} "
@@ -81,10 +79,10 @@ class ConfigCommand(Command):
         )
         path = plan.write()
         output = OutputDir(plan)
-        # the file GN reads follows from the plan alone, so it is written here,
+        # the files GN reads follow from the plan alone, so they are written here,
         # before the sources are fetched — `--skip` and a failed configure both leave
         # GN a complete picture of the plan
-        output.write_packages_info()
+        output.write_package_info()
         log.result(f"[plan] {path} profile={plan.profile.name} packages={len(plan.packages)}")
         if not args.skip:
             plan.fetch_sources()

@@ -196,7 +196,7 @@ sysroot = "arm-none-eabi"   # 可选
 <outdir>/                              # 输出目录（GN 的构建目录）
   .gn  args.gn  build.json          # GN dotfile（gnb 写）、GN 的 args.gn、计划
   build.ninja  toolchain.ninja  obj/ ...
-  packages.json                    # GN 模板所需：包、包的脚本
+  packages/<name>/info.gni           # GN 模板所需：该包的信息（源目录、配方目录、选项）
   packages/<name>/BUILD.gn          # 一个包在 GN 构建中的注册
   packages/<name>/build/.gn         # GN 包自己构建的 .gn
   packages/<name>/build/            # 该包自己的构建目录

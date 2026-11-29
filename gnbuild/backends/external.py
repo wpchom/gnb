@@ -19,7 +19,7 @@ from ..plan.toolchain import Toolchain
 from . import BuildBackend, cps, interface, toolchain
 
 RUNNER = Path(__file__).resolve().parent / "runner.py"
-STATE_FILE = "gnb-state.json"
+STATE_FILE = "gnb.json"
 GN_PROJECT_PRODUCTS = ("obj", "build.ninja", "build.ninja.d", "toolchain.ninja")
 
 

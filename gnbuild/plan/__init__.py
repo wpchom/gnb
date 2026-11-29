@@ -182,9 +182,7 @@ class Plan:
                 launcher=_find_launcher(selected.launcher, selected.path),
                 target=selected.target,
             ),
-            project=ProjectNode.from_inputs(
-                root, outdir, project, selected, extra_configs, extra_options
-            ),
+            project=ProjectNode.from_inputs(root, outdir, project, extra_configs, extra_options),
             packages=packages,
             order=order,
             inputs=stamps,
