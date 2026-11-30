@@ -37,7 +37,6 @@ BACKENDS = {
 # script gnb injects into its configure, so Python must not write it again
 CPS_IN_PYTHON = ("gn", "prebuilt", "meson")
 
-
 def _uses_tools(method):
     """Run an `OutputDir` method with its binary packages on PATH."""
 

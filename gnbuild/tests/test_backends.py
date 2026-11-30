@@ -159,6 +159,24 @@ class TestCMake:
         build(capsys, work / "out")
         assert program(work / "out") == "7"
 
+    def test_a_consumer_can_link_a_cmake_library_in_full(self, capsys, work):
+        """`gnb_whole_config` links a named library in full: its constructor runs even
+        though nothing refers to it."""
+        project = cmake_project(work)  # builds libcalc.a and libbase.a
+        write_files(project, {
+            "BUILD.gn": (
+                'gnb_package("calc") {}\n\n'
+                'gnb_whole_config("whole_base") { libs = [ "calc:base" ] }\n\n'
+                'executable("app") {\n  sources = [ "main.c" ]\n'
+                '  deps = [ ":calc" ]\n  configs += [ ":whole_base" ]\n}\n'
+            ),
+        })
+        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        build(capsys, work / "out")
+        link = (work / "out" / "obj" / "app.ninja").read_text()
+        assert "--whole-archive" in link and "libbase.a" in link
+        assert "libcalc.a" in link  # the package's own library is linked as always
+
     def test_public_link_options_and_directories_reach_the_consumer(self, capsys, work):
         files = {
             **CMAKE_CALC,
@@ -814,6 +832,57 @@ class TestGNPackage:
         assert (work / "out" / "packages" / "star" / "build" / ".gn").is_file()
         assert (work / "out" / "packages" / "star" / "build" / "build.ninja").is_file()
 
+    def test_a_consumer_can_link_a_package_library_in_full(self, capsys, work):
+        """A GN package's archive is as linkable in full as a CMake one's: the table
+        names every static library, exported or not."""
+        root = write_project(work / "app", "[versions.default.deps.star]\n")
+        write_files(root / "third_party" / "star", {
+            "BUILD.gn": (
+                'config("star_public") { include_dirs = [ "include" ] }\n'
+                'static_library("star") {\n  sources = [ "star.c" ]\n'
+                '  public_configs = [ ":star_public" ]\n}\n'
+            ),
+            "include/star.h": "int star_level(void);\n",
+            "star.c": (
+                "#include <stdio.h>\n"
+                "__attribute__((constructor)) static void reg(void) { puts(\"registered\"); }\n"
+                "int star_level(void) { return 1; }\n"
+            ),
+        })
+        write_recipe(root / "packages", "star", {"1.0.0": ""},
+                     url=str(root / "third_party" / "star"),
+                     extra='[versions.default.exports]\nlibs = ["star"]\n')
+        write_files(root, {
+            "main.c": (
+                '#include <stdio.h>\n#include "star.h"\n'
+                'int main(void) { printf("%d\\n", star_level()); return 0; }\n'
+            ),
+            "BUILD.gn": (
+                'gnb_package("star") {}\n\n'
+                'gnb_whole_config("whole") { libs = [ "star:star" ] }\n\n'
+                'executable("app") {\n  sources = [ "main.c" ]\n'
+                '  deps = [ ":star" ]\n  configs += [ ":whole" ]\n}\n'
+            ),
+        })
+        assert gnb(capsys, "config", "out", "-b", root)[0] == 0
+        build(capsys, work / "out")
+        assert program(work / "out") == "registered\n1"
+        link = (work / "out" / "obj" / "app.ninja").read_text()
+        assert "--whole-archive" in link and "libstar.a" in link
+
+    def test_naming_a_library_no_config_wrote_is_an_error(self, capsys, work):
+        root = self.star_project(work)
+        build_gn = root / "BUILD.gn"
+        build_gn.write_text(
+            build_gn.read_text().replace(
+                'deps = [ ":star" ]',
+                'deps = [ ":star" ]\n  configs += [ ":whole" ]',
+            )
+            + '\ngnb_whole_config("whole") { libs = [ "star:nope" ] }\n'
+        )
+        code, _, err = gnb(capsys, "config", "out", "-b", root)
+        assert code == 2 and "no static library 'star:nope'" in err
+
     def test_package_options_become_gn_arguments_of_its_own_gen(self, capsys, work):
         project = self.star_project(work, "[versions.default.deps.star]\noptions = { star_level = 5 }\n")
         gnb(capsys, "config", "out", "-b", project)
@@ -1044,9 +1113,10 @@ class TestDarwinStyle:
     def project(self, work):
         root = write_project(work / "app", "[versions.default.deps.x]\n")
         sdk = root / "third_party" / "x"
-        # only `gn gen` runs here, so the package just has to register a target
+        # only `gn gen` runs here (no Apple linker), so nothing has to compile
         write_files(sdk, {
-            "BUILD.gn": 'group("x") {\n}\n',
+            "BUILD.gn": 'static_library("x") {\n  sources = [ "x.c" ]\n}\n',
+            "x.c": "int x(void) { return 0; }\n",
             "main.c": "int main(void) { return 0; }\n",
         })
         # a GN package whose target has nothing to build: `gn gen` is all that runs
@@ -1073,6 +1143,19 @@ class TestDarwinStyle:
         toolchain = (work / "out" / "toolchain.ninja").read_text()
         assert ".dylib" in toolchain and "-install_name,@rpath/" in toolchain
         assert ".elf" not in toolchain
+
+    def test_the_whole_archive_spelling_of_this_style_is_force_load(self, capsys, work):
+        root, profile = self.project(work)
+        build_gn = root / "BUILD.gn"
+        build_gn.write_text(
+            'gnb_package("x") {}\n\n'
+            'gnb_whole_config("whole") { libs = [ "x:x" ] }\n\n'
+            'executable("app") {\n  sources = [ "main.c" ]\n'
+            '  deps = [ ":x" ]\n  configs += [ ":whole" ]\n}\n'
+        )
+        assert gnb(capsys, "config", "out", "-b", root, "-p", profile)[0] == 0
+        link = (work / "out" / "obj" / "app.ninja").read_text()
+        assert "-Wl,-force_load" in link and "--whole-archive" not in link
 
     def test_a_style_the_toolchain_file_ships_is_used(self, capsys, work):
         # a plain name is a builtin style; a path is the toolchain file's own .gni

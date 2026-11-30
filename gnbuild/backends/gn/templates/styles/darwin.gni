@@ -5,6 +5,13 @@
 # resolved: prefix, cc, cxx, ar and sysroot (see gnbuild/toolchains/*.toml). What it does with
 # them, and how it names what it builds, is the style's own business.
 
+# `ld64` has no --whole-archive/--pop-state pair: every archive gets -force_load.
+gnb_style_whole = {
+  begin = []
+  each = [ "-Wl,-force_load" ]
+  end = []
+}
+
 template("gnb_toolchain") {
   toolchain(target_name) {
     # a Windows host runs tools that end in .exe

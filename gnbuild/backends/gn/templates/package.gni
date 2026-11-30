@@ -43,6 +43,70 @@ template("gnb_package") {
   }
 }
 
+# gnb_whole_config: link named libraries of packages in full, at this link.
+#
+#   gnb_whole_config("whole_lvgl") {
+#     libs = [ "lvgl:lvgl" ]             # <package>:<target>, as many as needed
+#   }
+#   executable("app") {
+#     sources = [ "main.c" ]
+#     deps = [ ":lvgl" ]
+#     configs += [ ":whole_lvgl" ]       # `+=`: a default config is already there
+#   }
+#
+# A static library the linker finds no reference to is dropped, so a library that only
+# registers itself (a constructor, a font table, a plugin list) disappears from the link.
+# This template names such libraries and links them in full.
+#
+# The archives are in `gnb_pkg_archives`, read from the packages' `.cps` files by
+# `cps_archives.py` — one line per static library, "<package>:<target>=<file>", one
+# exec_script per `gn gen` (this file is imported once, so the call below runs once).
+# A library is linkable in full whether or not its package exports it, and the consumer
+# never writes a path. One `gnb_whole_config` links a library named twice once; naming
+# it from two configs links it twice (constructors run twice, symbols clash).
+
+# every `.cps` there is, so a library of a not-yet-configured package is simply absent.
+# No declared inputs: the `.cps` files are written by `gnb config`, not by this build,
+# and declaring the directory itself would make ninja regenerate forever (its mtime
+# changes whenever a package's registration does).
+gnb_pkg_archives = exec_script("${gnb_builtin_dir}/cps_archives.py",
+                              [ "${gnb_output_dir}" ],
+                              "list lines",
+                              [])
+
+# One library gets one config (the same archive twice runs its constructors twice), and
+# the config body is a fresh scope: the per-library lookups live inside it, where each
+# variable is assigned once.
+template("gnb_whole_config") {
+  not_needed(invoker, "*")
+  assert(defined(invoker.libs) && invoker.libs != [],
+         "gnb_whole_config: libs = [ \"<package>:<target>\" ] is required")
+  _libs = []
+  foreach(_lib, invoker.libs) {
+    if (filter_include(_libs, [ _lib ]) == []) {
+      _libs += [ _lib ]
+    }
+  }
+  _configs = []
+  foreach(_lib, _libs) {
+    _id = string_replace(string_replace(string_replace(_lib, ":", "__"), ".", "_"), "-", "_")
+    _configs += [ ":${target_name}__${_id}" ]
+    config("${target_name}__${_id}") {
+      _hits = filter_include(gnb_pkg_archives, [ "${_lib}=*" ])
+      assert(_hits != [],
+             "gnb_whole_config: no static library '${_lib}'; run `gnb config` again")
+      _flags = []
+      foreach(_hit, _hits) {
+        _flags += gnb_style_whole.each + [ string_replace(_hit, "${_lib}=", "") ]
+      }
+      ldflags = gnb_style_whole.begin + _flags + gnb_style_whole.end
+    }
+  }
+  config(target_name) {
+    configs = _configs
+  }
+}
+
 # gnb_action: `action` running a script that ships with a package.
 #
 #   gnb_action("convert") {

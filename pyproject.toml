@@ -41,6 +41,7 @@ gnbuild = [
   "toolchains/*.toml",
   "backends/gn/templates/*.gn",
   "backends/gn/templates/*.gni",
+  "backends/gn/templates/*.py",
   "backends/gn/templates/styles/*.gni",
   "backends/cmake/*.cmake",
 ]

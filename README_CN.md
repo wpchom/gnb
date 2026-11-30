@@ -55,6 +55,22 @@ executable("app") {
 }
 ```
 
+链接器找不到引用的静态库会被丢弃，所以“只做注册”的库（构造函数、字体表、插件表）会从链接里消失。`gnb_whole_config` 点名这些库并整链它们——写 `"<包>:<目标>"`、从不写路径，且无论该包是否导出此目标：
+
+```gn
+gnb_whole_config("whole_lvgl") {
+  libs = [ "lvgl:lvgl_demos" ]
+}
+
+executable("app") {
+  sources = [ "main.c" ]
+  deps = [ ":lvgl" ]
+  configs += [ ":whole_lvgl" ]        # 用 `+=`：默认已有一个 config
+}
+```
+
+它查的表是 `gnb_pkg_archives`，每次 `gn gen` 由一次 `exec_script` 从各包的 `.cps` 文件现查（每个静态库，所以无论该包是否导出它都在表里）；链接器拼写留在 toolchain style 的 `gnb_style_whole` 里（gcc 是 `-Wl,--push-state,--whole-archive` … `-Wl,--pop-state`，Apple ld 是每个归档前一个 `-Wl,-force_load`）。一个 `gnb_whole_config` 里重复点名的库只整链一次；从两个不同 config 点名同一库会整链两次（构造函数跑两次、符号冲突）。
+
 ### 交叉构建
 
 profile 以 GN 自己的词汇声明构建目标平台，gnb 为每个后端翻译（GN `target_os`/`target_cpu`、CMake `CMAKE_SYSTEM_NAME`/`CMAKE_SYSTEM_PROCESSOR`、生成的 meson 交叉文件）：

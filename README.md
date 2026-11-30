@@ -55,6 +55,30 @@ executable("app") {
 }
 ```
 
+A static library the linker finds no reference to is dropped, so a library that only
+registers itself (a constructor, a font table, a plugin list) disappears from the link.
+`gnb_whole_config` names such libraries and links them in full — by `<package>:<target>`,
+never a path, and whether or not the package exports the target:
+
+```gn
+gnb_whole_config("whole_lvgl") {
+  libs = [ "lvgl:lvgl_demos" ]
+}
+
+executable("app") {
+  sources = [ "main.c" ]
+  deps = [ ":lvgl" ]
+  configs += [ ":whole_lvgl" ]        # `+=`: a default config is already there
+}
+```
+
+The table it reads is `gnb_pkg_archives`, which one `exec_script` call per `gn gen`
+builds from the packages' `.cps` files (every static library, so one exists whether or not
+the package exports it); the linker spelling stays in the toolchain style (`gnb_style_whole`: gcc is
+`-Wl,--push-state,--whole-archive` … `-Wl,--pop-state`, Apple ld is `-Wl,-force_load` per
+archive). One `gnb_whole_config` links a library named twice once; naming it from two
+configs links it twice (constructors run twice, symbols clash).
+
 ### Cross builds
 
 A profile names the platform it builds for in GN's own vocabulary and gnb translates it for every backend (GN `target_os`/`target_cpu`, CMake `CMAKE_SYSTEM_NAME`/`CMAKE_SYSTEM_PROCESSOR`, a generated meson cross file):

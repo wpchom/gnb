@@ -5,6 +5,15 @@
 # resolved: prefix, cc, cxx, ar and sysroot (see gnbuild/toolchains/*.toml). What it does with
 # them, and how it names what it builds, is the style's own business.
 
+# How this linker says "link an archive in full, whether or not it is referenced":
+# `begin`, then every archive (`each` before it, for linkers without a bracket form),
+# then `end` — the shape `gnb_whole_config` wraps every archive with.
+gnb_style_whole = {
+  begin = [ "-Wl,--push-state,--whole-archive" ]
+  each = []
+  end = [ "-Wl,--pop-state" ]
+}
+
 template("gnb_toolchain") {
   toolchain(target_name) {
     # a Windows host runs tools that end in .exe
