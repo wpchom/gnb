@@ -1,0 +1,20 @@
+# The profile's toolchain, as gnb resolved it (build.json, see package_info.py): its style
+# (styles/<style>.gni) defines `gnb_toolchain`, which gets the rest.
+_toolchain = exec_script("${gnb_template_dir}/package_info.py",
+                         [
+                           rebase_path("${gnb_output_dir}/build.json"),
+                           "--toolchain",
+                         ],
+                         "json",
+                         [ "${gnb_output_dir}/build.json" ])
+_style = _toolchain.style
+import("${gnb_template_dir}/styles/${_style}.gni")
+
+gnb_toolchain("profile_toolchain") {
+  forward_variables_from(_toolchain, "*", [ "style" ])
+}
+
+config("profile_config") {
+  _config = gnb_cc_configs
+  forward_variables_from(_config, "*")
+}

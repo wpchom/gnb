@@ -1,0 +1,9 @@
+[package]
+name = "mylib"
+kind = "source"
+
+[version.default]
+url = "../../../third_party/mylib"
+entry = "CMakeLists.txt"
+
+[version."1.0.0"]

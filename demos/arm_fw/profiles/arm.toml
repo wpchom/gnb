@@ -1,0 +1,10 @@
+[profile]
+name = "arm"
+toolchain = "@arm-none-eabi-gcc"
+
+[platform]
+os = "none"
+cpu = "arm"
+
+[configs]
+cflags = ["-Os", "-mcpu=cortex-m4", "-mthumb"]

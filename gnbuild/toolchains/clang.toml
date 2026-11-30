@@ -1,0 +1,3 @@
+cc = "clang"
+cxx = "clang++"
+ar = "llvm-ar"

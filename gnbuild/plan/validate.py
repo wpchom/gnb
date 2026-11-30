@@ -1,0 +1,147 @@
+"""Shape checks for TOML tables and generated JSON; most return their (checked) argument.
+
+`where` names the table in error messages, `path` the file it came from.
+"""
+
+import re
+from pathlib import Path
+
+from .. import GnbError, utils
+from . import target as platform_target
+from .toolchain import Toolchain
+
+# option keys (cmake -D / GN args): identifiers, uppercase allowed
+_OPTION_RE = r"[A-Za-z_][A-Za-z0-9_-]*"
+_SCALARS = (str, bool, int, float)
+
+
+def table_fields(path: Path | str, where: str, table: object, allowed: set[str]) -> None:
+    if not isinstance(table, dict):
+        raise GnbError(f"{path}: {where} must be a table")
+    unknown = set(table) - allowed
+    if "*" not in allowed and unknown:
+        raise GnbError(
+            f"{path}: unknown field(s) in {where}: " + ", ".join(sorted(unknown))
+        )
+
+
+def package_name(path: Path, name: object) -> str:
+    if not isinstance(name, str) or not re.fullmatch(utils.PACKAGE_NAME_RE, name):
+        raise GnbError(f"{path}: invalid package name {name!r}")
+    return name
+
+
+def exports(path: Path, where: str, value: object) -> list | dict:
+    """`exports`: a plain list of target names, or a table whose keys are open (libs,
+    include_dirs, defines ...) and whose values are string lists."""
+    if isinstance(value, dict):
+        for key, items in value.items():
+            if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
+                raise GnbError(f"{path}: {where}.{key} must be a list of strings")
+    elif not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise GnbError(f"{path}: {where} must be a list or a table")
+    return value
+
+
+def version_platforms(path: Path, where: str, value: object) -> dict:
+    """A version's `platform` table: per `<os>-<cpu>` (target.py's names) the `url` and `hash`
+    that replace the version's own, and `exports` that add to its own."""
+    table_fields(path, where, value, {"*"})
+    for key, entry in value.items():
+        os_name, _, cpu = key.partition("-")
+        if os_name not in platform_target.OSES or cpu not in platform_target.CPUS:
+            raise GnbError(
+                f"{path}: {where}: {key!r} is not <os>-<cpu>; os is one of "
+                f"{', '.join(platform_target.OSES)} and cpu one of "
+                f"{', '.join(platform_target.CPUS)}"
+            )
+        entry_where = f'{where}."{key}"'
+        table_fields(path, entry_where, entry, {"url", "hash", "exports"})
+        for field, text in entry.items():
+            if field == "exports":
+                if not isinstance(text, dict):
+                    raise GnbError(f"{path}: {entry_where} exports must be a table")
+                exports(path, f"{entry_where}.exports", text)
+            elif not isinstance(text, str):
+                raise GnbError(f"{path}: {entry_where} {field} must be a string")
+    return value
+
+
+def toolchain(path: Path | str, where: str, value: object) -> dict:
+    """A toolchain table: only known keys, all strings."""
+    table_fields(path, where, value, set(Toolchain.table_keys()))
+    for key, text in value.items():
+        if not isinstance(text, str):
+            raise GnbError(f"{path}: {where} {key} must be a string")
+    return value
+
+
+def paths(path: Path, where: str, value: object) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(s, str) and s for s in value):
+        raise GnbError(f"{path}: {where} must be a list of paths")
+    return value
+
+
+def options(path: Path | str, where: str, value: object) -> dict:
+    """Options table: values are scalars or lists of scalars (cmake -D /
+    GN args payload); keys are checked as valid identifiers."""
+    if not isinstance(value, dict):
+        raise GnbError(f"{path}: {where} must be a table")
+    for key, val in value.items():
+        if not re.fullmatch(_OPTION_RE, str(key)):
+            raise GnbError(f"{path}: {where}: invalid option key {key!r}")
+        if isinstance(val, dict):
+            raise GnbError(f"{path}: {where}.{key}: nested tables are not supported")
+        if not isinstance(val, _SCALARS) and not (
+            isinstance(val, list) and all(isinstance(v, _SCALARS) for v in val)
+        ):
+            raise GnbError(f"{path}: {where}.{key} must be a scalar or list")
+    return value
+
+
+def configs(path: Path | str, where: str, value: object) -> dict:
+    """Compile config values are lists of TOML scalars, never nested tables."""
+    if not isinstance(value, dict):
+        raise GnbError(f"{path}: {where} must be a table")
+    for key, val in value.items():
+        if not isinstance(val, list) or not all(isinstance(v, _SCALARS) for v in val):
+            raise GnbError(f"{path}: {where} {key} must be a list of scalars")
+    return value
+
+
+def platform(path: Path, table: dict) -> platform_target.Target:
+    """The [platform] table as a `Target`, all "" for a native build.
+
+    A cross build names both os and cpu; a triple (clang-style compilers) only makes sense
+    then, and it must agree with the os and cpu."""
+    table_fields(path, "[platform]", table, {"os", "cpu", "triple"})
+    values = []
+    for key in ("os", "cpu", "triple"):
+        value = table.get(key, "")
+        if not isinstance(value, str):
+            raise GnbError(f"{path}: [platform] {key} must be a string")
+        values.append(value)
+    os_name, cpu, triple = values
+    for key, value, known in (
+        ("os", os_name, platform_target.OSES), ("cpu", cpu, platform_target.CPUS)
+    ):
+        if value and value not in known:
+            raise GnbError(
+                f"{path}: [platform] {key} {value!r} is not supported; "
+                f"use one of {', '.join(known)}"
+            )
+    if bool(os_name) != bool(cpu):
+        raise GnbError(f"{path}: [platform] os and cpu must be given together")
+    if triple and not os_name:
+        raise GnbError(f"{path}: [platform] triple needs os and cpu")
+    if triple:
+        if not re.fullmatch(platform_target.TRIPLE_RE, triple):
+            raise GnbError(f"{path}: [platform] invalid triple {triple!r}")
+        triple_cpu, triple_os = platform_target.classify(triple)
+        for what, given, wanted in (("cpu", triple_cpu, cpu), ("os", triple_os, os_name)):
+            if given and given != wanted:
+                raise GnbError(
+                    f"{path}: [platform] triple {triple!r} is for {what} {given!r}, "
+                    f"but {what} is {wanted!r}"
+                )
+    return platform_target.Target(os_name, cpu, triple)

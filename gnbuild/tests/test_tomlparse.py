@@ -1,0 +1,330 @@
+
+import pytest
+
+from gnbuild import GnbError
+from gnbuild.plan import inputs, tomlparse as tp
+from gnbuild.plan.target import Target
+
+from .conftest import write_recipe
+
+
+def toml(tmp_path, text, name="gnb.toml"):
+    path = tmp_path / name
+    path.write_text(text)
+    return path
+
+
+PLATFORM_HEAD = '[package]\nname = "lib"\n[version.default]\nurl = "."\n'
+
+
+class TestProject:
+    def test_missing_file_is_an_empty_project(self, tmp_path):
+        project = tp.load_project(tmp_path)
+        assert (project.name, project.repos, project.deps) == ("", [], {})
+
+    def test_full_project(self, tmp_path):
+        toml(tmp_path, '''
+[project]
+name = "app"
+version = "1.0"
+repos = ["packages"]
+[deps.lib]
+version = "^1"
+options = { LEVEL = 2 }
+configs = { defines = ["X"] }
+[configs]
+cflags = ["-O2"]
+[options]
+DEBUG = true
+''')
+        project = tp.load_project(tmp_path)
+        assert project.repos == ["packages"]
+        assert project.deps["lib"].version == "^1"
+        assert project.deps["lib"].options == {"LEVEL": 2}
+        assert project.configs == {"cflags": ["-O2"]}
+        assert project.options == {"DEBUG": True}
+
+    @pytest.mark.parametrize(
+        "text, message",
+        [
+            ("[project]\nversion = '1'\n", "name is required"),
+            ("[project]\nname = 'Bad Name'\n", "invalid package name"),
+            ("[project]\nname = 'a'\nbogus = 1\n", "unknown field"),
+            ("[project]\nname = 'a'\nrepos = 'x'\n", "list of paths"),
+            ("[project]\nname = 'a'\n[deps.Lib]\n", "invalid package name"),
+            ("[project]\nname = 'a'\n[deps.lib]\nbogus = 1\n", "unknown field"),
+            ("[project]\nname = 'a'\n[options]\n'bad key' = 1\n", "invalid option key"),
+            ("[project]\nname = 'a'\n[options]\nK = { x = 1 }\n", "nested tables"),
+            ("[project]\nname = 'a'\n[configs]\ncflags = 'x'\n", "list of scalars"),
+            ("[project\n", "gnb.toml"),
+        ],
+    )
+    def test_rejects(self, tmp_path, text, message):
+        toml(tmp_path, text)
+        with pytest.raises(GnbError, match=message):
+            tp.load_project(tmp_path)
+
+
+class TestProfile:
+    def test_default_is_the_bundled_none_profile(self):
+        profile = tp.load_profile(None)
+        assert (profile.name, profile.toolchain) == ("none", "host")
+        assert profile.path == tp.BUNDLED_PROFILE
+
+    def test_name_defaults_to_the_file_stem(self, tmp_path):
+        path = toml(tmp_path, "[profile]\ntoolchain = 'gcc'\n", "size.toml")
+        assert tp.load_profile(path).name == "size"
+
+    def test_launcher_is_tri_state(self, tmp_path):
+        auto = toml(tmp_path, "[profile]\nname='a'\n", "a.toml")
+        off = toml(tmp_path, "[profile]\nname='b'\nlauncher = ''\n", "b.toml")
+        ccache = toml(tmp_path, "[profile]\nname='c'\nlauncher = 'ccache'\n", "c.toml")
+        assert [tp.load_profile(p).launcher for p in (auto, off, ccache)] == [None, "", "ccache"]
+
+    def test_dependency_overlay(self, tmp_path):
+        path = toml(tmp_path, '''
+[profile]
+name = "p"
+[deps.lib]
+version = "1.0.0"
+[deps.lib.options]
+FEATURE = true
+''', "p.toml")
+        overlay = tp.load_profile(path).deps["lib"]
+        assert (overlay.version, overlay.options) == ("1.0.0", {"FEATURE": True})
+
+    @pytest.mark.parametrize(
+        "text, message",
+        [
+            ("[configs]\nx = []\n", r"\[profile\] table is required"),
+            ("[profile]\ntoolchain = 'bad toolchain!'\n", "invalid toolchain"),
+            ("[profile]\ntoolchain = '@Bad Name'\n", "invalid toolchain"),
+            ("[profile]\nlauncher = 'Bad Cmd'\n", "invalid launcher"),
+            ("[profile]\nbogus = 1\n", "unknown field"),
+            ("[profile]\nname='x'\n[bogus]\n", "unknown field"),
+        ],
+    )
+    def test_rejects(self, tmp_path, text, message):
+        with pytest.raises(GnbError, match=message):
+            tp.load_profile(toml(tmp_path, text, "p.toml"))
+
+    def test_missing_file_is_an_error(self, tmp_path):
+        with pytest.raises(GnbError, match="file not found"):
+            tp.load_profile(tmp_path / "nope.toml")
+
+
+class TestPackage:
+    def test_pin_overlays_default_field_by_field(self, tmp_path):
+        directory = tmp_path / "lib"
+        directory.mkdir()
+        (directory / "gnb.toml").write_text('''
+[package]
+name = "lib"
+[version.default]
+url = "https://x/lib-${version}.zip"
+entry = "CMakeLists.txt"
+[version.default.exports]
+libs = ["lib"]
+a = ["1"]
+[version."1.0.0"]
+hash = "abc"
+[version."1.0.0".exports]
+a = ["2"]
+''')
+        package = tp.load_recipe(directory)
+        version = inputs.pin_version(package, "1.0.0")
+        assert version.url == "https://x/lib-1.0.0.zip"
+        assert (version.hash, version.entry) == ("abc", "CMakeLists.txt")
+        assert version.exports == {"libs": ["lib"], "a": ["2"]}
+
+    def test_pin_does_not_alias_the_recipe(self, tmp_path):
+        write_recipe(tmp_path, "lib", {"1.0.0": ""}, url=".")
+        package = tp.load_recipe(tmp_path / "l" / "lib")
+        first = inputs.pin_version(package, "1.0.0")
+        first.configs["X"] = 1
+        assert inputs.pin_version(package, "1.0.0").configs == {}
+
+    def test_entry_defaults_to_build_gn(self, tmp_path):
+        write_recipe(tmp_path, "lib", {"1.0.0": ""})
+        version = inputs.pin_version(tp.load_recipe(tmp_path / "l" / "lib"), "1.0.0")
+        assert version.entry == "BUILD.gn"
+
+    def test_resolve_version_picks_highest_match(self, tmp_path):
+        write_recipe(tmp_path, "lib", {"1.0.0": "", "1.4.0": "", "2.0.0": ""})
+        package = tp.load_recipe(tmp_path / "l" / "lib")
+        assert inputs.select_version(package, "^1").version == "1.4.0"
+        assert inputs.select_version(package, "").version == "2.0.0"
+
+    def test_resolve_version_without_match_is_a_gnb_error(self, tmp_path):
+        write_recipe(tmp_path, "lib", {"1.0.0": ""})
+        with pytest.raises(GnbError, match="no version matching"):
+            inputs.select_version(tp.load_recipe(tmp_path / "l" / "lib"), "^9")
+
+    def test_pin_rejects_unknown_keys_and_default(self, tmp_path):
+        write_recipe(tmp_path, "lib", {"1.0.0": ""})
+        package = tp.load_recipe(tmp_path / "l" / "lib")
+        for key in ("9.9.9", "default"):
+            with pytest.raises(GnbError, match="unknown version pin"):
+                inputs.pin_version(package, key)
+
+    @pytest.mark.parametrize(
+        "text, message",
+        [
+            ('[package]\nname = "lib"\n', r"\[version.default\] is required"),
+            ('[package]\nname = "other"\n[version.default]\nurl = "."\n', "directory name"),
+            (
+                '[package]\nname = "lib"\nkind = "weird"\n[version.default]\nurl = "."\n',
+                "source, binary or library",
+            ),
+            (
+                '[package]\nname = "lib"\n[version.default]\nurl = "."\nplatform = 1\n',
+                "must be a table",
+            ),
+            (PLATFORM_HEAD + 'scripts = "x.gni"\n', "must be a list of paths"),
+            (PLATFORM_HEAD + '[version.default.platform.beos-x64]\n', r"not <os>-<cpu>"),
+            (
+                PLATFORM_HEAD + '[version.default.platform.linux-x64]\nentry = "x"\n',
+                "unknown field",
+            ),
+            (PLATFORM_HEAD + '[version.default.platform.linux-x64]\nurl = 1\n', "must be a string"),
+            ('[package]\nname = "lib"\n[version.default]\nurl = "."\nbogus = 1\n', "unknown field"),
+            (
+                '[package]\nname = "lib"\n[version.default]\nurl = "."\noptions = { K = 1 }\n',
+                "unknown field.*options",
+            ),
+            ('[package]\nname = "lib"\n[version.default]\nurl = "."\nexports = [1]\n', "exports"),
+            ('[package]\n[version.default]\nurl = "."\n', "name is required"),
+        ],
+    )
+    def test_rejects(self, tmp_path, text, message):
+        directory = tmp_path / "lib"
+        directory.mkdir()
+        (directory / "gnb.toml").write_text(text)
+        with pytest.raises(GnbError, match=message):
+            tp.load_recipe(directory)
+
+
+class TestPlatform:
+    """A version's `platform` table replaces url/hash for the host gnb runs on."""
+
+    RECIPE = (
+        '[package]\nname = "lib"\nkind = "binary"\n'
+        '[version.default]\nhash = "base"\n'
+        '[version."1.0.0".platform.linux-x64]\nurl = "https://x/linux.tar.xz"\nhash = "aa"\n'
+        '[version."1.0.0".platform.win-x64]\nurl = "https://x/win.zip"\n'
+    )
+
+    def pin(self, tmp_path, monkeypatch, host):
+        directory = tmp_path / "lib"
+        directory.mkdir()
+        (directory / "gnb.toml").write_text(self.RECIPE)
+        monkeypatch.setattr("gnbuild.plan.target.host_key", lambda: host)
+        return inputs.pin_version(tp.load_recipe(directory), "1.0.0")
+
+    def test_the_hosts_entry_replaces_url_and_hash(self, tmp_path, monkeypatch):
+        version = self.pin(tmp_path, monkeypatch, "linux-x64")
+        assert (version.url, version.hash) == ("https://x/linux.tar.xz", "aa")
+
+    def test_a_field_the_entry_omits_keeps_the_versions_own(self, tmp_path, monkeypatch):
+        version = self.pin(tmp_path, monkeypatch, "win-x64")
+        assert (version.url, version.hash) == ("https://x/win.zip", "base")
+
+    @pytest.mark.parametrize("host", ["mac-arm64", None])
+    def test_a_host_without_an_entry_is_an_error(self, tmp_path, monkeypatch, host):
+        with pytest.raises(GnbError, match="no platform entry.*linux-x64, win-x64"):
+            self.pin(tmp_path, monkeypatch, host)
+
+    def test_a_version_without_any_url_is_an_error(self, tmp_path):
+        directory = tmp_path / "lib"
+        directory.mkdir()
+        (directory / "gnb.toml").write_text(
+            '[package]\nname = "lib"\n[version.default]\nhash = "x"\n[version."1.0.0"]\n'
+        )
+        with pytest.raises(GnbError, match="has no url"):
+            inputs.pin_version(tp.load_recipe(directory), "1.0.0")
+
+
+class TestLibraryPlatform:
+    """A library is linked into what the profile builds for, so its `platform` table is
+    selected by the target, not by the host."""
+
+    RECIPE = (
+        '[package]\nname = "lib"\nkind = "library"\n'
+        '[version.default]\nurl = "https://x/sdk.tar.gz"\n'
+        '[version.default.exports]\ninclude_dirs = ["include"]\ndefines = ["BASE"]\n'
+        '[version."1.0.0".platform.none-arm]\nhash = "aa"\n'
+        '[version."1.0.0".platform.none-arm.exports]\nlibs = ["lib/libarm.a"]\n'
+        '[version."1.0.0".platform.linux-x64]\nurl = "https://x/host.tar.gz"\nhash = "bb"\n'
+        '[version."1.0.0".platform.linux-x64.exports]\nlibs = ["lib/libhost.a"]\n'
+        'defines = ["HOST"]\n'
+    )
+
+    def pin(self, tmp_path, monkeypatch, wanted: Target, host="linux-x64"):
+        directory = tmp_path / "l" / "lib"
+        directory.mkdir(parents=True)
+        (directory / "gnb.toml").write_text(self.RECIPE)
+        monkeypatch.setattr("gnbuild.plan.target.host_key", lambda: host)
+        return inputs.pin_version(tp.load_recipe(directory), "1.0.0", wanted)
+
+    def test_a_cross_target_picks_its_entry_whatever_the_host_is(self, tmp_path, monkeypatch):
+        version = self.pin(tmp_path, monkeypatch, Target("none", "arm"), host="mac-arm64")
+        assert (version.url, version.hash) == ("https://x/sdk.tar.gz", "aa")
+        assert version.exports == {
+            "include_dirs": ["include"], "defines": ["BASE"], "libs": ["lib/libarm.a"],
+        }
+
+    def test_without_a_cross_target_the_host_entry_is_used(self, tmp_path, monkeypatch):
+        version = self.pin(tmp_path, monkeypatch, Target())
+        assert (version.url, version.hash) == ("https://x/host.tar.gz", "bb")
+        assert version.exports["libs"] == ["lib/libhost.a"]
+
+    def test_a_target_without_an_entry_names_the_target_and_the_choices(
+        self, tmp_path, monkeypatch
+    ):
+        with pytest.raises(GnbError, match=r"for the target \(wasm-wasm32\).*linux-x64, none-arm"):
+            self.pin(tmp_path, monkeypatch, Target("wasm", "wasm32"))
+
+    def test_an_entry_exports_must_be_a_table_of_string_lists(self, tmp_path):
+        directory = tmp_path / "l" / "lib"
+        directory.mkdir(parents=True)
+        for text, message in (
+            ('exports = ["a"]\n', "exports must be a table"),
+            ("[version.default.platform.none-arm.exports]\nlibs = 1\n", "libs must be a list"),
+        ):
+            (directory / "gnb.toml").write_text(
+                '[package]\nname = "lib"\nkind = "library"\n[version.default]\nurl = "."\n'
+                "[version.default.platform.none-arm]\n" + text
+            )
+            with pytest.raises(GnbError, match=message):
+                tp.load_recipe(directory)
+
+
+class TestToolchainFile:
+    def load(self, tmp_path, text, **kwargs):
+        path = tmp_path / "t.toml"
+        path.write_text(text)
+        return tp.load_toolchain(path, **kwargs)
+
+    def test_the_file_is_the_table_and_a_relative_sysroot_is_relative_to_it(self, tmp_path):
+        table = self.load(tmp_path, 'cc = "gcc"\nsysroot = "sr"\n')
+        assert table == {"cc": "gcc", "sysroot": str((tmp_path / "sr").resolve())}
+
+    def test_a_package_gives_variables_and_the_base_of_a_relative_sysroot(self, tmp_path):
+        base = tmp_path / "unpacked"
+        table = self.load(
+            tmp_path, 'cc = "gcc-${version}"\nsysroot = "x"\n',
+            variables={"version": "1.2"}, base=base,
+        )
+        assert table == {"cc": "gcc-1.2", "sysroot": str(base / "x")}
+
+    @pytest.mark.parametrize(
+        "text, message",
+        [
+            ('objcopy = "x"\n', "unknown field.*objcopy"),
+            ("cc = 1\n", "cc must be a string"),
+            ("[cc]\nx = 1\n", "cc must be a string"),
+        ],
+    )
+    def test_rejects(self, tmp_path, text, message):
+        with pytest.raises(GnbError, match=message):
+            self.load(tmp_path, text)

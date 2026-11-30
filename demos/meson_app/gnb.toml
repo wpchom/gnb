@@ -1,0 +1,8 @@
+[project]
+name = "meson_app"
+version = ""
+repos = ["packages"]
+
+[deps.mesonlib]
+version = "1.0.0"
+options = { greeting = "hello", fast = true }

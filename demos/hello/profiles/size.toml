@@ -1,0 +1,6 @@
+[profile]
+name = "size"
+toolchain = "gcc"
+
+[configs]
+cflags = ["-Os"]

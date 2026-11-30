@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gnbuild"
+dynamic = ["version"]
+requires-python = ">=3.11"
+description = "Package build tool based on GN and Ninja"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Build Tools",
+]
+
+[project.scripts]
+gnb = "gnbuild:main"
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.dynamic]
+version = {attr = "gnbuild.__version__"}
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["gnbuild", "gnbuild.*"]
+exclude = ["gnbuild.tests*"]
+
+[tool.setuptools.package-data]
+gnbuild = [
+  "profiles/*.toml",
+  "toolchains/*.toml",
+  "backends/gn/templates/*.gn",
+  "backends/gn/templates/*.gni",
+  "backends/gn/templates/*.py",
+  "backends/gn/templates/styles/*.gni",
+  "backends/cmake/*.cmake",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["gnbuild/tests"]
+addopts = "-p no:cacheprovider"

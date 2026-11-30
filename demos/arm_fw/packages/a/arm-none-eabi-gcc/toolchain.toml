@@ -1,0 +1,7 @@
+sysroot = "arm-none-eabi"
+prefix = "arm-none-eabi-"
+cc = "gcc"
+cxx = "g++"
+ar = "ar"
+# objcopy = ""
+# objdump = ""

@@ -1,0 +1,14 @@
+gnb_package("gnlib") {
+}
+
+gnb_package("multi") {
+  deps = [ "a" ]
+}
+
+executable("app") {
+  sources = [ "main.c" ]
+  deps = [
+    ":gnlib",
+    ":multi",
+  ]
+}

@@ -1,0 +1,3 @@
+[profile]
+name = "none"
+toolchain = "host"

@@ -1,0 +1,7 @@
+gnb_package("mesonlib") {
+}
+
+executable("app") {
+  sources = [ "main.c" ]
+  deps = [ ":mesonlib" ]
+}

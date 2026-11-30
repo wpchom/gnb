@@ -1,0 +1,51 @@
+import pytest
+
+from gnbuild import GnbError
+from gnbuild.backends import gntext
+
+
+@pytest.mark.parametrize(
+    "text, rendered",
+    [
+        ("plain", '"plain"'),
+        ('LV_CONF="/a b/c.h"', '"LV_CONF=\\"/a b/c.h\\""'),
+        ("back\\slash", '"back\\\\slash"'),
+        ("$home ${x}", '"\\$home \\${x}"'),
+        ("", '""'),
+    ],
+)
+def test_string_escapes_backslash_quote_and_dollar(text, rendered):
+    assert gntext.string(text) == rendered
+
+
+def test_literal_renders_bools_numbers_strings_and_nested_lists():
+    assert gntext.literal(True) == "true"
+    assert gntext.literal(False) == "false"
+    assert gntext.literal(3) == "3"
+    assert gntext.literal(["a", ["b", 1], False]) == '["a", ["b", 1], false]'
+
+
+def test_literal_refuses_what_gn_has_no_syntax_for():
+    with pytest.raises(GnbError, match="cannot render"):
+        gntext.literal({"a": 1})
+
+
+def test_under_keeps_the_variable_but_escapes_the_path():
+    assert gntext.under("root_build_dir", "a b/$x/lib.a") == '"$root_build_dir/a b/\\$x/lib.a"'
+
+
+@pytest.mark.parametrize("name", ["cflags", "_x1", "A"])
+def test_identifier_accepts_gn_variable_names(name):
+    assert gntext.identifier(name, "w") == name
+
+
+@pytest.mark.parametrize("name", ["", "1a", "a-b", "a b", "a.b"])
+def test_identifier_rejects_the_rest_naming_the_origin(name):
+    with pytest.raises(GnbError, match="^where: .* is not a valid GN variable name"):
+        gntext.identifier(name, "where")
+
+
+def test_assignments_validate_every_key():
+    assert gntext.assignments({"a": 1, "b": ["x"]}, "w", "> ") == '> a = 1\n> b = ["x"]'
+    with pytest.raises(GnbError):
+        gntext.assignments({"bad-key": 1}, "w")

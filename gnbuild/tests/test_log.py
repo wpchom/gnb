@@ -1,0 +1,176 @@
+import io
+import logging
+import sys
+import time
+
+import pytest
+
+from gnbuild import log
+
+
+class Stream(io.StringIO):
+    def __init__(self, tty=False):
+        super().__init__()
+        self.tty, self.flushes = tty, 0
+
+    def isatty(self):
+        return self.tty
+
+    def flush(self):
+        self.flushes += 1
+
+
+@pytest.fixture
+def streams(monkeypatch):
+    """Swap the standard streams for recorders. Returns a function to call inside the test:
+    pytest re-installs its own capture between fixture setup and the test body."""
+
+    def install():
+        out, err = Stream(), Stream()
+        monkeypatch.setattr(sys, "stdout", out)
+        monkeypatch.setattr(sys, "stderr", err)
+        return out, err
+
+    return install
+
+
+class TestChannels:
+    def test_results_go_to_stdout_and_messages_to_stderr(self, streams):
+        out, err = streams()
+        log.result("result")
+        log.info("progress")
+        assert (out.getvalue(), err.getvalue()) == ("result\n", "progress\n")
+
+    def test_every_line_is_flushed(self, streams):
+        out, err = streams()
+        log.result("a")
+        log.info("b")
+        assert out.flushes >= 1 and err.flushes >= 1
+
+    def test_levels_and_prefixes(self, streams):
+        _, err = streams()
+        log.warn("careful")
+        log.error("broken")
+        assert err.getvalue() == "gnb: warning: careful\ngnb: error: broken\n"
+
+    def test_debug_appears_only_when_verbose(self, streams):
+        _, err = streams()
+        log.debug("detail")
+        assert err.getvalue() == "" and not log.is_verbose()
+        log.configure(True)
+        log.debug("detail")
+        assert err.getvalue() == "  detail\n" and log.is_verbose()  # indented under its heading
+        log.configure(False)
+        assert not log.is_verbose()
+
+    def test_messages_are_ordinary_logging_records(self, streams):
+        streams()
+        seen = []
+
+        class Collect(logging.Handler):
+            def emit(self, record):
+                seen.append((record.levelname, record.getMessage()))
+
+        handler = Collect()
+        log.logger.addHandler(handler)
+        try:
+            log.warn("w")
+            log.info("i")
+        finally:
+            log.logger.removeHandler(handler)
+        assert seen == [("WARNING", "w"), ("INFO", "i")]
+
+
+class TestProgress:
+    def test_success_prints_one_closing_line(self, streams):
+        _, err = streams()
+        with log.progress("fetching x"):
+            pass
+        assert err.getvalue() == "fetching x ✓\n"
+
+    def test_failure_marks_x_and_propagates(self, streams):
+        _, err = streams()
+        with pytest.raises(RuntimeError):
+            with log.progress("fetching x"):
+                raise RuntimeError
+        assert err.getvalue() == "fetching x x\n"
+
+    def test_verbose_prints_the_heading_first(self, streams):
+        _, err = streams()
+        log.configure(True)
+        with log.progress("fetching x"):
+            log.debug("detail")
+        assert err.getvalue() == "fetching x\n  detail\nfetching x ✓\n"
+
+    def test_on_a_terminal_the_label_spins_and_is_overwritten(self, monkeypatch):
+        terminal = Stream(tty=True)
+        monkeypatch.setattr(sys, "stderr", terminal)
+        with log.progress("fetching x"):
+            time.sleep(0.25)
+        output = terminal.getvalue()
+        assert output.count("\rfetching x") >= 3  # animated frames
+        assert output.endswith("\rfetching x ✓\n")
+
+    def test_verbose_never_animates_even_on_a_terminal(self, monkeypatch):
+        terminal = Stream(tty=True)
+        monkeypatch.setattr(sys, "stderr", terminal)
+        log.configure(True)
+        with log.progress("fetching x"):
+            pass
+        assert terminal.getvalue() == "fetching x\nfetching x ✓\n"
+
+
+class TestColor:
+    @pytest.fixture
+    def terminal(self, monkeypatch):
+        """Install a terminal as stderr; call it inside the test (see `streams`)."""
+        monkeypatch.delenv("NO_COLOR")
+        monkeypatch.setenv("TERM", "xterm")
+
+        def install():
+            stream = Stream(tty=True)
+            monkeypatch.setattr(sys, "stderr", stream)
+            return stream
+
+        return install
+
+    def test_stage_lines_and_marks_are_coloured_on_a_terminal(self, terminal):
+        terminal = terminal()
+        log.configure(True)  # no spinner: one closing line per step
+        with log.progress("building x"):
+            pass
+        assert terminal.getvalue() == (
+            "\033[1;36mbuilding x\033[0m\n\033[1;36mbuilding x\033[0m \033[32m✓\033[0m\n"
+        )
+
+    def test_a_failed_step_ends_red(self, terminal):
+        terminal = terminal()
+        log.configure(True)
+        with pytest.raises(RuntimeError):
+            with log.progress("building x"):
+                raise RuntimeError
+        assert terminal.getvalue().endswith(" \033[31mx\033[0m\n")
+
+    def test_prefixes_commands_and_tags(self, terminal):
+        terminal = terminal()
+        log.configure(True)
+        log.warn("w")
+        log.error("e")
+        log.debug("$ cmd")
+        log.info(f"{log.tag('build')} 1.0s")
+        lines = terminal.getvalue().splitlines()
+        assert lines[0] == "\033[1;33mgnb: warning: \033[0mw"
+        assert lines[1] == "\033[1;31mgnb: error: \033[0me"
+        assert lines[2] == "\033[2m  $ cmd\033[0m"
+        assert lines[3] == "\033[1;36m[build]\033[0m 1.0s"
+
+    def test_no_colour_when_asked_or_not_on_a_terminal(self, terminal, monkeypatch, streams):
+        terminal()
+        monkeypatch.setenv("NO_COLOR", "1")
+        assert log.paint("x", "stage") == "x"
+        monkeypatch.delenv("NO_COLOR")
+        monkeypatch.setenv("TERM", "dumb")
+        assert log.paint("x", "stage") == "x"
+        monkeypatch.setenv("TERM", "xterm")
+        streams()  # a pipe
+        assert log.paint("x", "stage") == "x"

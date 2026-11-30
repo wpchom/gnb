@@ -1,0 +1,196 @@
+import pytest
+
+from gnbuild import GnbError
+from gnbuild.plan import Plan
+
+from .conftest import write_project, write_recipe
+
+
+@pytest.fixture
+def world(tmp_path):
+    """tmp_path/app is the project; its recipes live in tmp_path/app/packages."""
+    root = tmp_path / "app"
+    packages = root / "packages"
+    packages.mkdir(parents=True)
+    profile = tmp_path / "p.toml"
+    profile.write_text('[profile]\nname = "p"\n')
+
+    class World:
+        def recipe(self, name, versions, **kw):
+            return write_recipe(packages, name, versions, **kw)
+
+        def project(self, deps):
+            write_project(root, deps)
+
+        def profile(self, text):
+            profile.write_text('[profile]\nname = "p"\n' + text)
+
+        def plan(self):
+            return Plan.create(root, tmp_path / "out", profile, cache=tmp_path / "cache")
+
+        def versions(self):
+            plan = self.plan()
+            return {name: plan.packages[name].version for name in plan.order}
+
+    return World()
+
+
+def test_diamond_picks_the_highest_version_both_sides_accept(world):
+    world.recipe("a", {"1.0.0": {"deps": {"c": "^1"}}})
+    world.recipe("b", {"1.0.0": {"deps": {"c": "^1.1"}}})
+    world.recipe("c", {v: "" for v in ("1.0.0", "1.1.0", "1.2.0", "2.0.0")})
+    world.project("[deps.a]\n[deps.b]\n")
+    assert world.versions()["c"] == "1.2.0"
+
+
+def test_a_recipe_is_found_under_the_first_letter_of_its_name(world, tmp_path):
+    world.recipe("lvgl", {"1.0.0": ""})
+    world.project("[deps.lvgl]\n")
+    packages = tmp_path / "app" / "packages"
+    assert world.plan().packages["lvgl"].recipe == str(packages / "l" / "lvgl" / "gnb.toml")
+
+
+def test_a_recipe_outside_the_letter_directory_is_not_found(world, tmp_path):
+    (tmp_path / "app" / "packages" / "lvgl").mkdir()
+    (tmp_path / "app" / "packages" / "lvgl" / "gnb.toml").write_text("[package]\nname = \"lvgl\"\n")
+    world.project("[deps.lvgl]\n")
+    with pytest.raises(GnbError, match="package 'lvgl' not found in repos"):
+        world.plan()
+
+
+def test_order_is_dependencies_first(world):
+    world.recipe("a", {"1.0.0": {"deps": {"b": "*"}}})
+    world.recipe("b", {"1.0.0": {"deps": {"c": "*"}}})
+    world.recipe("c", {"1.0.0": ""})
+    world.project("[deps.a]\n")
+    assert world.plan().order == ["c", "b", "a"]
+    assert world.plan().packages["a"].deps == ["b"]
+
+
+def test_backtracks_when_the_newest_candidate_conflicts(world):
+    world.recipe("a", {"1.0.0": {"deps": {"c": "^1"}}, "2.0.0": {"deps": {"c": "^2"}}})
+    world.recipe("c", {"1.0.0": "", "2.0.0": ""})
+    world.project('[deps.a]\n[deps.c]\nversion = "^1"\n')
+    assert world.versions() == {"c": "1.0.0", "a": "1.0.0"}
+
+
+def test_dependencies_of_a_rejected_candidate_do_not_leak(world):
+    world.recipe("a", {"1.0.0": "", "2.0.0": {"deps": {"ghost": "*"}}})
+    world.project('[deps.a]\nversion = "^1"\n')
+    assert world.versions() == {"a": "1.0.0"}
+
+
+def test_profile_version_constraint_narrows_the_choice(world):
+    world.recipe("a", {"1.0.0": "", "2.0.0": ""})
+    world.project("[deps.a]\n")
+    world.profile('[deps.a]\nversion = "^1"\n')
+    plan = world.plan()
+    assert plan.packages["a"].version == "1.0.0"
+
+
+def test_cycle_is_reported_with_the_chain(world):
+    world.recipe("a", {"1.0.0": {"deps": {"b": "*"}}})
+    world.recipe("b", {"1.0.0": {"deps": {"a": "*"}}})
+    world.project("[deps.a]\n")
+    with pytest.raises(GnbError, match="cycle: a -> b -> a"):
+        world.plan()
+
+
+def test_missing_package_names_the_requirer(world):
+    world.project("[deps.ghost]\n")
+    with pytest.raises(GnbError, match=r"'ghost' not found.*required by project"):
+        world.plan()
+
+
+def test_unsatisfiable_constraint_lists_available_versions(world):
+    world.recipe("a", {"1.0.0": "", "2.0.0": ""})
+    world.project('[deps.a]\nversion = "^3"\n')
+    with pytest.raises(GnbError, match=r"no version satisfies.*available: 1.0.0, 2.0.0"):
+        world.plan()
+
+
+def test_conflicting_scalar_options_at_the_same_depth_fail(world):
+    world.recipe("a", {"1.0.0": {"deps": {"c": ("*", "options = { X = 1 }\n")}}})
+    world.recipe("b", {"1.0.0": {"deps": {"c": ("*", "options = { X = 2 }\n")}}})
+    world.recipe("c", {"1.0.0": ""})
+    world.project("[deps.a]\n[deps.b]\n")
+    with pytest.raises(GnbError, match="option 'X' conflict"):
+        world.plan()
+
+
+def test_nearer_option_wins_and_profile_overlay_wins_over_all(world):
+    world.recipe("a", {"1.0.0": {"deps": {"c": ("*", 'options = { X = 1, L = ["far"] }\n')}}})
+    world.recipe("c", {"1.0.0": ""})
+    world.project('[deps.a]\n[deps.c]\noptions = { X = 9, L = ["near"] }\n')
+    options = world.plan().packages["c"].options
+    assert options["X"] == 9  # the project is nearer than a
+    assert options["L"] == ["near", "far"]  # lists merge, incoming first
+    world.profile("[deps.c.options]\nX = 5\n")
+    assert world.plan().packages["c"].options["X"] == 5
+
+
+def test_configs_layer_profile_then_recipe_then_dependency_then_overlay(world):
+    world.recipe("c", {"1.0.0": ""}, extra='configs = { cflags = ["-Orecipe"], keep = ["r"] }\n')
+    world.project('[deps.c]\nconfigs = { cflags = ["-Odep"] }\n')
+    world.profile('[configs]\ncflags = ["-Oprofile"]\nshared = ["s"]\n')
+    assert world.plan().packages["c"].configs == {
+        "cflags": ["-Odep"], "shared": ["s"], "keep": ["r"],
+    }
+    world.profile('[configs]\ncflags = ["-Oprofile"]\n[deps.c.configs]\ncflags = ["-Ooverlay"]\n')
+    assert world.plan().packages["c"].configs["cflags"] == ["-Ooverlay"]
+
+
+def test_variables_expand_per_node(world):
+    c = world.recipe("c", {"1.0.0": ""})
+    world.project(
+        '[deps.c]\noptions = { INC = "${pkgdir}/inc", V = "${version}", U = "${unknown}",'
+        ' P = "${project_dir}/x" }\n'
+    )
+    node = world.plan().packages["c"]
+    assert node.options["INC"] == f"{c.resolve()}/inc"
+    assert (node.options["V"], node.options["U"]) == ("1.0.0", "${unknown}")
+    assert node.options["P"].endswith("/app/x")
+
+
+def test_backend_follows_the_entry_file(world):
+    world.recipe("g", {"1.0.0": ""})
+    world.recipe("m", {"1.0.0": ""}, entry="CMakeLists.txt")
+    world.recipe("o", {"1.0.0": ""}, entry="weird.txt")
+    world.recipe("b", {"1.0.0": ""}, kind="binary")
+    world.project("[deps.g]\n[deps.m]\n[deps.o]\n[deps.b]\n")
+    plan = world.plan()
+    assert {n: plan.packages[n].backend for n in plan.order} == {
+        "g": "gn", "m": "cmake", "o": None, "b": None,
+    }
+
+
+def test_local_source_directory_must_exist(world):
+    world.recipe("a", {"1.0.0": ""}, url="missing_dir")
+    world.project("[deps.a]\n")
+    with pytest.raises(GnbError, match="local source directory not found"):
+        world.plan()
+
+
+def test_remote_source_root_is_a_planned_cache_path(world, tmp_path):
+    world.recipe("a", {"1.0.0": ""}, url="https://example.invalid/a-${version}.zip")
+    world.project("[deps.a]\n")
+    node = world.plan().packages["a"]
+    assert node.url == "https://example.invalid/a-1.0.0.zip"
+    assert node.root == str((tmp_path / "cache").resolve() / "packages" / "a" / "1.0.0")
+
+
+def test_verbose_logs_the_selection_and_rejected_candidates(world, capsys):
+    from gnbuild import log
+
+    world.recipe("a", {"1.0.0": {"deps": {"c": "^1"}}, "2.0.0": {"deps": {"c": "^2"}}})
+    world.recipe("c", {"1.0.0": "", "2.0.0": ""})
+    world.project('[deps.a]\n[deps.c]\nversion = "^1"\n')
+    world.plan()
+    assert capsys.readouterr().err == ""
+    log.configure(True)
+    world.plan()
+    err = capsys.readouterr().err
+    for line in ("  a@2.0.0 rejected:", "  selected c@1.0.0", "  selected a@1.0.0"):
+        assert line in err
+    # who asked for what: the project and package a both ask for c
+    assert "'^1' (from project" in err and "[deps.c]" in err and "package a@1.0.0" in err

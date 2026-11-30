@@ -1,0 +1,7 @@
+gnb_package("mylib") {
+}
+
+executable("app") {
+  sources = [ "main.c" ]
+  deps = [ ":mylib" ]
+}

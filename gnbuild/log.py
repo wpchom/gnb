@@ -1,0 +1,116 @@
+"""Console output: results go to stdout, messages to stderr by level; all flushed at once.
+
+    result(text)     what the command produces, for scripts to capture (stdout)
+    info/debug       progress and details on stderr; debug is indented, shown with -v
+    warn/error       prefixed `gnb: warning: ` / `gnb: error: `
+    progress(label)  one long step: a spinner on a terminal, then `label ✓` or `label x`
+    stage(label)     the heading of a step whose tool prints its own progress
+    tag(name)        `[name]`, for the closing line of a command
+
+gnb's own lines are colored on a terminal so that they stand out from the tools' output;
+`NO_COLOR` turns the colors off.
+
+The messages are ordinary `logging` records on the "gnb" logger, so embedding programs
+can attach their own handlers. The stderr handler looks the stream up at emit time.
+"""
+
+import contextlib
+import itertools
+import logging
+import os
+import sys
+import threading
+
+STYLES = {"stage": "1;36", "ok": "32", "fail": "31", "warn": "1;33", "error": "1;31", "dim": "2"}
+
+logger = logging.getLogger("gnb")
+info, debug, warn, error = logger.info, logger.debug, logger.warning, logger.error
+
+
+def use_color() -> bool:
+    """Colors only on a terminal, and never when NO_COLOR is set (https://no-color.org)."""
+    return (
+        sys.stderr.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
+    )
+
+
+def paint(text: str, style: str) -> str:
+    return f"\033[{STYLES[style]}m{text}\033[0m" if use_color() else text
+
+
+class _Handler(logging.Handler):
+    PREFIX = {
+        logging.DEBUG: "  ", logging.WARNING: "gnb: warning: ", logging.ERROR: "gnb: error: ",
+    }
+    STYLE = {logging.WARNING: "warn", logging.ERROR: "error"}
+
+    def emit(self, record: logging.LogRecord) -> None:
+        prefix, message = self.PREFIX.get(record.levelno, ""), record.getMessage()
+        if record.levelno == logging.DEBUG:  # a command line: not ours to emphasise
+            text = paint(prefix + message, "dim")
+        else:
+            style = self.STYLE.get(record.levelno)
+            text = (paint(prefix, style) if style else prefix) + message
+        print(text, file=sys.stderr, flush=True)
+
+
+if not logger.handlers:
+    logger.addHandler(_Handler())
+    logger.propagate = False
+    logger.setLevel(logging.INFO)
+
+
+def configure(verbose: bool) -> None:
+    logger.setLevel(logging.DEBUG if verbose else logging.INFO)
+
+
+def is_verbose() -> bool:
+    return logger.isEnabledFor(logging.DEBUG)
+
+
+def result(text: str = "") -> None:
+    print(text, flush=True)
+
+
+def tag(name: str) -> str:
+    return paint(f"[{name}]", "stage")
+
+
+def stage(label: str) -> None:
+    """The heading of a step that is not wrapped in `progress` because its tool shows its own
+    progress (ninja's status line would fight a spinner)."""
+    info(paint(label, "stage"))
+
+
+@contextlib.contextmanager
+def progress(label: str):
+    """Report one long step and end it with `label ✓` or `label x`.
+
+    On a terminal (unless verbose) the label spins while the step runs; otherwise
+    only the closing line is printed, preceded by the label itself when verbose so
+    that detail lines have a heading.
+    """
+    animate = sys.stderr.isatty() and not is_verbose()
+    done = threading.Event()
+
+    def spin() -> None:
+        for frame in itertools.cycle("|/-\\"):
+            print(f"\r{paint(label, 'stage')} {frame}", end="", file=sys.stderr, flush=True)
+            if done.wait(0.1):
+                return
+
+    thread = threading.Thread(target=spin, daemon=True) if animate else None
+    if thread:
+        thread.start()
+    elif is_verbose():
+        stage(label)
+    mark = paint("x", "fail")
+    try:
+        yield
+        mark = paint("✓", "ok")
+    finally:
+        if thread:
+            done.set()
+            thread.join()
+        closing = f"{paint(label, 'stage')} {mark}"
+        print(f"\r{closing}" if animate else closing, file=sys.stderr, flush=True)

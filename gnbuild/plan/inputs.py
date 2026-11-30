@@ -1,0 +1,141 @@
+"""Typed inputs read from gnb.toml, profile and recipe files, and version selection.
+
+A recipe (`Recipe`) is a package definition: its `[version.<key>]` tables become
+`RecipeVersion`s. It is not a plan node (`nodes.PackageNode`), which is one chosen
+version inside a build plan.
+"""
+
+from copy import deepcopy
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .. import GnbError
+from . import semver, target
+from .target import Target
+
+
+@dataclass(frozen=True)
+class Dependency:
+    name: str
+    version: str  # spec: "", "9.6.0", "^9.6", ...
+    options: dict = field(default_factory=dict)  # gn or cmake -D options
+    configs: dict = field(default_factory=dict)  # package compile flags
+
+
+@dataclass(frozen=True)
+class Project:
+    root: Path
+    name: str
+    version: str
+    repos: list[str]
+    deps: dict[str, Dependency]
+    configs: dict = field(default_factory=dict)
+    options: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Profile:
+    path: Path  # actual profile file, including the bundled default
+    name: str
+    launcher: str | None  # None: auto-detect; "": none; "cmd": use cmd
+    toolchain: str  # builtin name, toml path or "@package"; "" = the builtin host toolchain
+    target: Target  # what it builds for; all "" = this host
+    configs: dict  # cflags, defines, include_dirs, ...
+    options: dict  # cmake -D options / gn --args=
+    deps: dict[str, Dependency] = field(default_factory=dict)
+
+    @property
+    def toolchain_package(self) -> str:
+        """The package whose `toolchain.toml` the profile uses (`toolchain = "@name"`), or ""."""
+        return self.toolchain[1:] if self.toolchain.startswith("@") else ""
+
+
+@dataclass(frozen=True)
+class RecipeVersion:
+    """One [version.<key>] table, including package configs. "default"
+    is the fallback template; a concrete version overlays it field by field."""
+
+    version: str = ""  # the resolved key (empty on raw package tables)
+    url: str = ""
+    hash: str = ""
+    entry: str = ""  # build entry: bare path defaults to ${srcdir}, unset
+    # resolves to BUILD.gn; ${pkgdir}/... ships with the package
+    exports: list | dict | None = None  # list: GN targets; dict: interface
+    deps: dict[str, Dependency] | None = None  # other packages this needs
+    configs: dict | None = None
+    scripts: list[str] | None = None  # GN files the package ships; imported into every BUILD.gn
+    # "<os>-<cpu>" -> {"url", "hash"} that replace the above and {"exports"} that adds to it
+    platform: dict | None = None
+
+
+@dataclass(frozen=True)
+class Recipe:
+    name: str
+    kind: str  # "source" | "binary" | "library"
+    versions: dict[str, RecipeVersion]  # "default" = fallback, pins = keys
+
+
+def select_version(
+    recipe: Recipe, spec: str, profile_target: Target = Target()
+) -> RecipeVersion:
+    """Select the highest version satisfying `spec` and overlay its recipe pin."""
+    keys = [key for key in recipe.versions if key != "default"]
+    try:
+        return pin_version(recipe, semver.highest_satisfying(spec or "*", keys), profile_target)
+    except ValueError as e:
+        raise GnbError(f"{recipe.name}: {e}") from e
+
+
+def pin_version(
+    recipe: Recipe, key: str, profile_target: Target = Target()
+) -> RecipeVersion:
+    """Overlay a selected key without reselecting equivalent semantic versions.
+
+    Configs/exports tables merge by key; dependency tables merge by
+    recipe name. Returned mutable values do not alias the raw recipe. The `platform` entry
+    applies by the host, or for a library by what `profile_target` builds for.
+    """
+    if key == "default" or key not in recipe.versions:
+        raise GnbError(f"{recipe.name}: unknown version pin {key!r}")
+    if "default" not in recipe.versions:
+        raise GnbError(f"{recipe.name}: [version.default] is required")
+    base, selected = recipe.versions["default"], recipe.versions[key]
+    exports = selected.exports if selected.exports is not None else base.exports
+    if isinstance(base.exports, dict) and isinstance(exports, dict):
+        exports = {**base.exports, **exports}
+    url, digest = selected.url or base.url, selected.hash or base.hash
+    platforms = {**(base.platform or {}), **(selected.platform or {})}
+    if platforms:
+        entry = _platform_entry(recipe, key, platforms, profile_target)
+        url, digest = entry.get("url") or url, entry.get("hash") or digest
+        if "exports" in entry:
+            exports = {**exports, **entry["exports"]} if isinstance(exports, dict) else (
+                entry["exports"]
+            )
+    if not url:
+        raise GnbError(f"{recipe.name}: version {key!r} has no url")
+    return RecipeVersion(
+        version=key,
+        url=url.replace("${version}", key),
+        hash=digest,
+        exports=deepcopy(exports),
+        entry=selected.entry or base.entry or "BUILD.gn",
+        deps=deepcopy({**(base.deps or {}), **(selected.deps or {})}),
+        configs=deepcopy({**(base.configs or {}), **(selected.configs or {})}),
+        scripts=list(selected.scripts if selected.scripts is not None else base.scripts or []),
+    )
+
+
+def _platform_entry(recipe: Recipe, key: str, platforms: dict, profile_target: Target) -> dict:
+    """The `platform` entry for what the package is for: the machine gnb runs on (tools ship
+    per host), or what the profile builds for (a library is linked into that); a GnbError
+    when there is none."""
+    library = recipe.kind == "library"
+    wanted = profile_target.key() if library else target.host_key()
+    if wanted not in platforms:
+        what = "the target" if library else "this host"
+        raise GnbError(
+            f"{recipe.name}@{key}: no platform entry for {what} ({wanted or 'unrecognised'}); "
+            f"the recipe has {', '.join(sorted(platforms))}"
+        )
+    return platforms[wanted]

@@ -1,0 +1,54 @@
+# gnb's GN build configuration. `gnb config` passes the values below through the
+# default_args of the output directory's .gn file.
+
+declare_args() {
+  gnb_project_name = ""
+  gnb_project_version = ""
+  gnb_project_profile = ""
+  gnb_project_dir = ""
+  gnb_output_dir = ""
+  gnb_template_dir = ""
+
+  # the profile's cross-build target ("" = this host); target_os/target_cpu follow below
+  gnb_target_os = ""
+  gnb_target_cpu = ""
+  gnb_target_triple = ""
+
+  # compiler launcher command ("" = none)
+  gnb_cc_launcher = ""
+
+  # the profile's [configs]: cflags, defines, include_dirs, ...
+  gnb_cc_configs = {
+  }
+}
+
+# GN does not set these itself
+if (gnb_target_os != "") {
+  target_os = gnb_target_os
+} else if (target_os == "") {
+  target_os = host_os
+}
+if (gnb_target_cpu != "") {
+  target_cpu = gnb_target_cpu
+} else if (target_cpu == "") {
+  target_cpu = host_cpu
+}
+
+import("${gnb_template_dir}/package.gni")
+
+set_default_toolchain("${gnb_template_dir}:profile_toolchain")
+
+foreach(_type,
+        [
+          "executable",
+          "static_library",
+          "source_set",
+          "shared_library",
+          "loadable_module",
+          "rust_library",
+          "rust_proc_macro",
+        ]) {
+  set_defaults(_type) {
+    configs = [ "${gnb_template_dir}:profile_config" ]
+  }
+}

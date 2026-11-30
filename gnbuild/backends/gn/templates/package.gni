@@ -1,0 +1,88 @@
+# gnb_package: a dependency on a package registered by `gnb config`.
+#
+# Every package (GN, CMake, meson) is registered under
+#   ${gnb_output_dir}/packages/<name>/
+# with one group per exported target plus a "default" group of all of them.
+#
+#   gnb_package("mylib") {}                    # everything the package exports
+#   gnb_package("mylib") { deps = [ "a" ] }    # only the exported target "a"
+#   gnb_package("mylib") {
+#     deps = [ "a" ]
+#     configs = [ "b_public" ]                 # also the config "b_public" of the package
+#   }
+#
+# `deps` become public_deps, `configs` public_configs, of a group the consumer depends on.
+# A CMake or meson package has the configs `<target>_public` (what the target asks of its
+# consumers) and `<target>_link` for each target of its closure. Without `deps` it is still
+# the whole package that is depended on; `configs` only adds to it.
+
+template("gnb_package") {
+  not_needed(invoker, "*")
+
+  _targets = []
+  if (defined(invoker.deps)) {
+    foreach(_dep, invoker.deps) {
+      _targets += [ "${gnb_output_dir}/packages/${target_name}:${_dep}" ]
+    }
+  } else {
+    _targets = [ "${gnb_output_dir}/packages/${target_name}:default" ]
+  }
+
+  _configs = []
+  if (defined(invoker.configs)) {
+    foreach(_config, invoker.configs) {
+      _configs += [ "${gnb_output_dir}/packages/${target_name}:${_config}" ]
+    }
+  }
+
+  group(target_name) {
+    public_deps = _targets
+    public_configs = _configs
+  }
+}
+
+# gnb_action: `action` running a script that ships with a package.
+#
+#   gnb_action("convert") {
+#     package = "lvgl"                    # the package; its source directory is ${srcdir}
+#     script = "scripts/LVGLImage.py"     # relative to ${srcdir} (an absolute path is kept)
+#     sources = [ ... ]                   # everything else is action's own
+#     outputs = [ ... ]
+#     args = [ ... ]
+#   }
+#
+# The package is looked up in build.json, which GN is told to watch.
+
+template("gnb_action") {
+  _package = exec_script("${gnb_template_dir}/package_info.py",
+                         [
+                           rebase_path("${gnb_output_dir}/build.json"),
+                           invoker.package,
+                         ],
+                         "json",
+                         [ "${gnb_output_dir}/build.json" ])
+  action(target_name) {
+    forward_variables_from(invoker,
+                           "*",
+                           [
+                             "package",
+                             "script",
+                           ])
+    script = _package.srcdir + "/" + invoker.script
+  }
+}
+
+# The scripts that packages ship (the recipe's `scripts`, GN files), dependencies first, are
+# imported here so every BUILD.gn can call their templates. The list comes from build.json.
+
+_gnb_pkg_scripts = exec_script("${gnb_template_dir}/package_info.py",
+                               [
+                                 rebase_path("${gnb_output_dir}/build.json"),
+                                 "--scripts",
+                               ],
+                               "json",
+                               [ "${gnb_output_dir}/build.json" ])
+
+foreach(_script, _gnb_pkg_scripts) {
+  import(_script)
+}

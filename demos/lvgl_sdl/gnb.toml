@@ -1,0 +1,14 @@
+[project]
+name = "lvgl_sdl"
+version = ""
+repos = ["packages/"]
+
+# options merge per profile: the profile's [options] overlays these
+[deps.lvgl]
+version = "9.6.0"
+
+[deps.lvgl.options]
+LV_BUILD_CONF_PATH = "${project_dir}/src/lv_conf.h"
+CONFIG_LV_BUILD_DEMOS = true
+CONFIG_LV_BUILD_EXAMPLES = false
+CONFIG_LV_USE_THORVG = false

@@ -1,0 +1,54 @@
+"""A toolchain: the tools a profile runs and the sysroot they build against.
+
+The tables it is written in (a builtin `gnbuild/toolchains/*.toml`, a toml of the profile's own,
+the `toolchain.toml` beside a package recipe) are plain dicts;
+`Toolchain.from_table` makes the resolved one. It says which tools to run, never what they build
+for: that is the profile's `Target`.
+"""
+
+from dataclasses import dataclass, fields
+
+from .. import GnbError, utils
+
+REQUIRED_TOOLS = ("cc", "cxx", "ar")
+
+
+@dataclass(frozen=True)
+class Toolchain:
+    name: str  # what the profile called it (builtin name, file or `@package`): for messages
+    cc: str
+    cxx: str
+    ar: str
+    style: str = "gcc"  # the GN file (templates/styles/<style>.gni) that knows the compiler
+    prefix: str = ""  # put before cc, cxx and ar
+    sysroot: str = ""  # an absolute directory; "" = it declares none
+
+    @staticmethod
+    def table_keys() -> tuple[str, ...]:
+        """The keys a toolchain table may have: every field but the name."""
+        return tuple(field.name for field in fields(Toolchain) if field.name != "name")
+
+    @classmethod
+    def from_table(cls, name: str, table: dict) -> "Toolchain":
+        """The toolchain a table describes; `cc`, `cxx` and `ar` are required."""
+        missing = [key for key in REQUIRED_TOOLS if not table.get(key)]
+        if missing:
+            raise GnbError(f"toolchain {name}: a toolchain needs {', '.join(missing)}")
+        return cls(name, **table)
+
+    @classmethod
+    def from_json(cls, data: object, where: str) -> "Toolchain":
+        """The toolchain as build.json holds it: every field, all strings."""
+        expected = {field.name for field in fields(cls)}
+        if (
+            not isinstance(data, dict) or set(data) != expected
+            or not all(isinstance(value, str) for value in data.values())
+        ):
+            raise GnbError(f"invalid generated {where}")
+        return cls(**data)
+
+    def executable(self, key: str) -> str:
+        """The tool `key` (`cc`, `cxx` or `ar`) as it is run: prefixed and found on PATH,
+        where the bindirs of a package are."""
+        name = self.prefix + getattr(self, key)
+        return utils.find_tool(name) or name

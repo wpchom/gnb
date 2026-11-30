@@ -1,0 +1,51 @@
+"""Standalone build tool: CLI entry, version and the shared error type."""
+
+import argparse
+import sys
+from collections.abc import Sequence
+
+# Never leave __pycache__ directories behind (the ./gnb launcher also sets this before
+# importing this package, whose own bytecode would otherwise be written first).
+sys.dont_write_bytecode = True
+
+from . import log  # noqa: E402
+
+__version__ = "0.1.3"
+
+
+class GnbError(Exception):
+    """A user-visible failure in the standalone build tool."""
+
+
+def builtin_commands() -> tuple:
+    """The built-in commands; imported lazily because they import GnbError from here."""
+    from .commands.build import BuildCommand
+    from .commands.clean import CleanCommand
+    from .commands.config import ConfigCommand
+    from .commands.package import PackageCommand
+
+    return ConfigCommand(), BuildCommand(), CleanCommand(), PackageCommand()
+
+
+def main(argv: list[str] | None = None, commands: Sequence | None = None) -> int:
+    """Register the injected commands (default: builtin_commands()) and run one."""
+    if commands is None:
+        commands = builtin_commands()
+    parser = argparse.ArgumentParser(
+        prog="gnb", description="Package build tool based on GN and Ninja"
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    for command in commands:
+        command.register(subparsers)
+    args = parser.parse_args(argv)
+    log.configure(getattr(args, "verbose", False))
+    try:
+        args.run(args)
+    except GnbError as error:
+        log.error(error)
+        return 2
+    except KeyboardInterrupt:
+        log.error("interrupted")
+        return 130  # the shell's status for SIGINT
+    return 0

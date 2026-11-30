@@ -1,0 +1,364 @@
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+import gnbuild
+from gnbuild.backends.project import OutputDir
+from gnbuild.commands import Command
+from gnbuild.package.download import DownloadSettings
+from gnbuild.plan import Plan
+
+from .conftest import (
+    needs_aria2c, needs_axel, needs_git, needs_wget, tarball, write_project, write_recipe,
+)
+
+ROOT = Path(gnbuild.__file__).resolve().parent.parent
+
+
+def gnb(capsys, *argv):
+    code = gnbuild.main(list(argv))
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+@pytest.fixture
+def work(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+class TestEntryPoint:
+    def test_version(self, capsys):
+        with pytest.raises(SystemExit) as exit_:
+            gnbuild.main(["--version"])
+        assert exit_.value.code == 0 and gnbuild.__version__ in capsys.readouterr().out
+
+    @pytest.mark.parametrize("argv", [[], ["bogus"], ["config"], ["package"], ["package", "bogus"]])
+    def test_usage_errors_exit_with_status_2(self, capsys, argv):
+        with pytest.raises(SystemExit) as exit_:
+            gnbuild.main(argv)
+        assert exit_.value.code == 2
+
+    @pytest.mark.parametrize(
+        "argv", [["build", "out"], ["b", "out", "-c", "-v"], ["clean", "out"], ["c", "out"]]
+    )
+    def test_build_and_clean_of_an_unconfigured_directory_fail_cleanly(self, capsys, work, argv):
+        code, _, err = gnb(capsys, *argv)
+        assert code == 2 and err.startswith("gnb: error: ") and "run `gnb config` first" in err
+        assert not (work / "out").exists()
+
+    def test_commands_are_injected(self, capsys):
+        class Hello(Command):
+            name = "hello"
+            alias = "h"
+
+            def run(self, args):
+                print("hello")
+
+        assert gnbuild.main(["h"], commands=[Hello()]) == 0
+        assert capsys.readouterr().out == "hello\n"
+
+    def test_ctrl_c_exits_with_130_and_no_traceback(self, capsys):
+        class Slow(Command):
+            name = "slow"
+
+            def run(self, args):
+                raise KeyboardInterrupt
+
+        assert gnbuild.main(["slow"], commands=[Slow()]) == 130
+        assert capsys.readouterr().err == "gnb: error: interrupted\n"
+
+    def test_launcher_script_runs(self, tmp_path):
+        result = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "gnb"), "--version"], capture_output=True, text=True
+        )
+        assert result.returncode == 0 and gnbuild.__version__ in result.stdout
+
+
+@pytest.fixture(autouse=True)
+def no_backends(monkeypatch):
+    """These tests cover planning and fetching; configuring real build systems is test_backends."""
+    monkeypatch.setattr(OutputDir, "configure", lambda self: None)
+
+
+@pytest.fixture
+def project(work, server):
+    """work/app depends on `lib` (served archive) and on a local package."""
+    data = tarball({"CMakeLists.txt": "project(lib)"})
+    server.files["/lib-1.0.0.tar.gz"] = data
+    import hashlib
+
+    sha = hashlib.sha256(data).hexdigest()
+    root = work / "app"
+    write_project(root, "[deps.lib]\n[deps.loc]\n")
+    write_recipe(
+        root / "packages", "lib", {"1.0.0": f'hash = "{sha}"\n'},
+        url=server.url + "/lib-${version}.tar.gz", entry="CMakeLists.txt",
+    )
+    write_recipe(root / "packages", "loc", {"1.0.0": ""}, url="src")
+    (root / "packages" / "l" / "loc" / "src").mkdir()
+    return root
+
+
+class TestConfig:
+    def test_plans_then_fetches_into_the_working_directory_cache(self, capsys, work, project):
+        code, out, err = gnb(capsys, "config", "out", "-b", str(project))
+        assert code == 0
+        assert out.startswith("[plan] ") and "packages=2" in out
+        assert "fetching lib 1.0.0 (archive) ✓" in err
+        plan = Plan.load(work / "out")
+        assert plan.cache == str(work / ".gnb")
+        assert (Path(plan.packages["lib"].root) / "CMakeLists.txt").is_file()
+        local = project / "packages" / "l" / "loc" / "src"
+        assert plan.packages["loc"].root == str(local.resolve())
+
+    def test_skip_makes_only_the_plan(self, capsys, work, project, server):
+        code, out, _ = gnb(capsys, "config", "out", "-b", str(project), "--skip")
+        assert code == 0 and (work / "out" / "build.json").is_file()
+        assert not (work / ".gnb").exists() and server.requests == []
+
+    def test_proxy_also_applies_to_remote_recipe_repositories(self, capsys, work, server):
+        import json
+
+        write_project(work / "app", repos=(server.url + "/m/",))
+        server.files["/m/gnbrepo.json"] = json.dumps({"url": "s.zip", "sha256": "0" * 64}).encode()
+        code, _, err = gnb(
+            capsys, "config", "out", "-b", str(work / "app"), "-x", "http://127.0.0.1:9"
+        )
+        assert code == 2 and "cannot read repository manifest" in err
+        assert server.requests == []
+
+    def test_zero_jobs_is_a_clean_error(self, capsys, work, project):
+        code, _, err = gnb(capsys, "config", "out", "-b", str(project), "-j", "0")
+        assert code == 2 and "jobs must be at least 1" in err
+
+    def test_there_is_no_short_skip_flag(self, capsys, work, project):
+        with pytest.raises(SystemExit):
+            gnbuild.main(["config", "out", "-b", str(project), "-s"])
+
+    def test_global_cache(self, capsys, work, project):
+        code, _, _ = gnb(capsys, "config", "out", "-b", str(project), "-g")
+        assert code == 0
+        assert Plan.load(work / "out").cache == str(Path.home() / ".gnb")
+        assert not (work / ".gnb").exists()
+
+    def test_fetch_failure_keeps_the_written_plan_and_retry_continues(
+        self, capsys, work, project, server
+    ):
+        good = server.files.pop("/lib-1.0.0.tar.gz")
+        code, _, err = gnb(capsys, "config", "out", "-b", str(project))
+        assert code == 2 and "gnb: error: lib 1.0.0:" in err
+        assert (work / "out" / "build.json").is_file()
+        server.files["/lib-1.0.0.tar.gz"] = good
+        assert gnb(capsys, "config", "out", "-b", str(project))[0] == 0
+
+    def test_second_run_reports_cached_sources(self, capsys, work, project):
+        gnb(capsys, "config", "out", "-b", str(project))
+        _, _, err = gnb(capsys, "config", "out", "-b", str(project))
+        assert "cached lib 1.0.0" in err
+
+    def test_verbose_shows_download_details_and_plain_runs_do_not(self, capsys, work, project):
+        _, _, quiet = gnb(capsys, "config", "out", "-b", str(project))
+        shutil.rmtree(work / ".gnb")  # fetch again so that the details are printed again
+        _, _, loud = gnb(capsys, "config", "out", "-b", str(project), "-v")
+        assert "downloader" not in quiet and "  archive " not in quiet
+        assert "  downloader " in loud and "  extracting " in loud
+
+    def test_verbose_summarises_the_plan(self, capsys, work, project):
+        _, out, _ = gnb(capsys, "config", "out", "-b", str(project), "--skip", "-v")
+        assert "package  lib@1.0.0 kind=source backend=cmake" in out
+        assert "package  loc@1.0.0" in out
+
+    def test_overrides_apply_to_the_project(self, capsys, work, project):
+        code, _, _ = gnb(
+            capsys, "config", "out", "-b", str(project), "--skip",
+            "--configs", 'cflags=["-g"]', "--options", "DEBUG=true",
+        )
+        plan = Plan.load(work / "out")
+        assert code == 0 and plan.project.configs == {"cflags": ["-g"]}
+        assert plan.project.options == {"DEBUG": True}
+
+    @pytest.mark.parametrize("flag, value", [("--configs", "novalue"), ("--options", "K=[")])
+    def test_malformed_overrides_are_usage_errors(self, work, project, flag, value):
+        with pytest.raises(SystemExit) as exit_:
+            gnbuild.main(["config", "out", "-b", str(project), flag, value])
+        assert exit_.value.code == 2
+
+    def test_unknown_profile_is_a_clean_error(self, capsys, work, project):
+        code, _, err = gnb(capsys, "config", "out", "-b", str(project), "-p", "nope.toml")
+        assert code == 2 and "file not found" in err
+
+
+class TestBuild:
+    @pytest.fixture
+    def calls(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(OutputDir, "clean", lambda self: calls.append("clean"))
+        monkeypatch.setattr(OutputDir, "build", lambda self, jobs=None: calls.append("build"))
+        return calls
+
+    @pytest.mark.parametrize("edited", ["gnb.toml", "packages/l/loc/gnb.toml"])
+    def test_an_input_changed_since_config_asks_for_config_again(
+        self, capsys, work, project, edited
+    ):
+        gnb(capsys, "config", "out", "-b", str(project), "--skip")
+        file = project / edited
+        file.write_text(file.read_text() + "\n")
+        code, _, err = gnb(capsys, "build", "out")
+        assert code == 2 and str(file) in err and "run `gnb config` again" in err
+
+    def test_clean_plans_again_from_the_arguments_config_recorded(
+        self, capsys, work, project, calls
+    ):
+        gnb(capsys, "config", "out", "-b", str(project), "--configs", 'cflags=["-DX"]')
+        (work / "out" / "build.ninja").write_text("")
+        write_recipe(project / "packages", "extra", {"1.0.0": ""}, url="src")
+        (project / "packages" / "e" / "extra" / "src").mkdir()
+        file = project / "gnb.toml"
+        file.write_text(file.read_text() + "[deps.extra]\n")
+        code, _, _ = gnb(capsys, "build", "out", "-c")
+        plan = Plan.load(work / "out")
+        assert code == 0 and calls == ["clean", "build"]
+        assert "extra" in plan.packages and plan.project.configs["cflags"] == ["-DX"]
+        assert gnb(capsys, "build", "out")[0] == 0  # the new plan matches the inputs
+
+    def test_clean_plans_again_with_the_download_settings_config_recorded(
+        self, capsys, work, calls
+    ):
+        root = write_project(work / "local", "[deps.loc]\n")
+        write_recipe(root / "packages", "loc", {"1.0.0": ""}, url="src")
+        (root / "packages" / "l" / "loc" / "src").mkdir()
+        gnb(capsys, "config", "out", "-b", str(root), "-x", "http://127.0.0.1:9", "-j", "3")
+        (work / "out" / "build.ninja").write_text("")
+        assert gnb(capsys, "build", "out", "-c")[0] == 0
+        assert Plan.load(work / "out").download == DownloadSettings("http://127.0.0.1:9", 3)
+
+    def test_clean_with_an_invalid_input_cleans_nothing(self, capsys, work, project, calls):
+        gnb(capsys, "config", "out", "-b", str(project), "--skip")
+        (work / "out" / "build.ninja").write_text("")
+        (project / "gnb.toml").write_text("[project\n")
+        code, _, err = gnb(capsys, "build", "out", "-c")
+        assert code == 2 and "gnb.toml" in err and calls == []
+
+    def test_a_removed_input_is_a_change_too(self, capsys, work, project):
+        gnb(capsys, "config", "out", "-b", str(project), "--skip")
+        (project / "packages" / "l" / "loc" / "gnb.toml").unlink()
+        code, _, err = gnb(capsys, "build", "out")
+        assert code == 2 and "changed since `gnb config`" in err
+
+    def test_unchanged_inputs_get_as_far_as_the_configured_check(self, capsys, work, project):
+        gnb(capsys, "config", "out", "-b", str(project), "--skip")
+        code, _, err = gnb(capsys, "build", "out")
+        assert code == 2 and "is not configured; run `gnb config` first" in err
+
+
+@pytest.fixture
+def cached(capsys, work, project):
+    """lib 1.0.0 fetched through `package fetch` (archive + download kept)."""
+    code, out, _ = gnb(capsys, "package", "fetch", "lib", "--repos", str(project / "packages"))
+    assert code == 0
+    return work / ".gnb"
+
+
+class TestPackage:
+    def test_fetch_prints_the_source_directory(self, capsys, work, project):
+        code, out, _ = gnb(capsys, "p", "fetch", "lib", "^1", "--repos", str(project / "packages"))
+        source = work / ".gnb" / "packages" / "lib" / "1.0.0"
+        assert code == 0 and out.strip() == f"lib 1.0.0 -> {source}"
+
+    def test_fetch_proxy_applies_to_the_repository_too(self, capsys, work, server):
+        code, _, err = gnb(
+            capsys, "p", "fetch", "lib", "--repos", server.url + "/m/", "-x", "http://127.0.0.1:9"
+        )
+        assert code == 2 and "cannot read repository manifest" in err and server.requests == []
+
+    def test_fetch_requires_repos_and_a_known_package(self, capsys, work, project):
+        assert "--repos" in gnb(capsys, "p", "fetch", "lib")[2]
+        code, _, err = gnb(capsys, "p", "fetch", "ghost", "--repos", str(project / "packages"))
+        assert code == 2 and "'ghost' not found" in err
+
+    def test_fetch_of_a_local_package_creates_no_cache(self, capsys, work, project):
+        code, out, _ = gnb(capsys, "p", "fetch", "loc", "--repos", str(project / "packages"))
+        assert code == 0 and "src" in out and not (work / ".gnb").exists()
+
+    def test_list(self, capsys, cached):
+        code, out, _ = gnb(capsys, "p", "list")
+        assert out == "lib 1.0.0\n"
+        assert "url=" in gnb(capsys, "p", "list", "-v", "lib")[1]
+        assert "not found" in gnb(capsys, "p", "list", "ghost")[2]
+
+    def test_list_of_an_empty_cache(self, capsys, work):
+        assert "no packages cached" in gnb(capsys, "p", "list")[1]
+
+    def test_delete_commands_demand_a_version_or_all(self, capsys, cached):
+        for action in ("clean", "remove"):
+            code, _, err = gnb(capsys, "p", action, "lib")
+            assert code == 2 and "name a version or pass --all (cached: 1.0.0)" in err
+            code, _, err = gnb(capsys, "p", action, "lib", "1.0.0", "--all")
+            assert code == 2 and "not both" in err
+        assert (cached / "packages" / "lib" / "1.0.0").is_dir()
+
+    def test_clean_keeps_downloads_and_remove_keeps_sources(self, capsys, cached):
+        code, out, _ = gnb(capsys, "p", "clean", "lib", "1.0.0")
+        assert code == 0 and "cleaned lib" in out
+        assert not (cached / "packages" / "lib").exists()  # last version: empty parent gone
+        assert any((cached / "downloads" / "lib" / "1.0.0").iterdir())
+        gnb(capsys, "p", "fetch", "lib", "--repos", str(cached.parent / "app" / "packages"))
+        code, out, _ = gnb(capsys, "p", "remove", "lib", "--all")
+        assert code == 0 and "removed lib: 1 version(s)" in out
+        assert not (cached / "downloads" / "lib").exists()
+        assert (cached / "packages" / "lib" / "1.0.0").is_dir()
+
+    def test_only_the_named_version_is_deleted(self, capsys, cached):
+        (cached / "packages" / "lib" / "2.0.0").mkdir()
+        assert gnb(capsys, "p", "clean", "lib", "1.0.0")[0] == 0
+        assert [p.name for p in (cached / "packages" / "lib").iterdir()] == ["2.0.0"]
+
+    def test_unknown_version_lists_what_is_cached(self, capsys, cached):
+        code, _, err = gnb(capsys, "p", "clean", "lib", "9.9.9")
+        assert code == 2 and "9.9.9 not found" in err and "cached: 1.0.0" in err
+
+    def test_constraints_are_not_accepted_when_deleting(self, capsys, cached):
+        assert gnb(capsys, "p", "clean", "lib", "^1")[0] == 2
+        assert (cached / "packages" / "lib" / "1.0.0").is_dir()
+
+    def test_package_names_cannot_escape_the_cache(self, capsys, work, cached):
+        (work / "victim").mkdir()
+        code, _, err = gnb(capsys, "p", "clean", "../victim", "--all")
+        assert code == 2 and "invalid package name" in err and (work / "victim").is_dir()
+
+    @needs_git
+    def test_git_packages_have_no_download_layer(self, capsys, work, git_repo):
+        git_repo.commit("one", tag="v1")
+        write_recipe(work / "recipes", "gp", {"1.0.0": 'hash = "v1"\n'}, url="git+" + git_repo.url)
+        assert gnb(capsys, "p", "fetch", "gp", "--repos", str(work / "recipes"))[0] == 0
+        code, _, err = gnb(capsys, "p", "remove", "gp", "--all")
+        assert code == 2 and "not found" in err
+        assert gnb(capsys, "p", "clean", "gp", "--all")[0] == 0
+
+    def test_global_flag_selects_the_home_cache(self, capsys, work, project):
+        assert gnb(capsys, "p", "fetch", "lib", "-g", "--repos", str(project / "packages"))[0] == 0
+        assert (Path.home() / ".gnb" / "packages" / "lib" / "1.0.0").is_dir()
+        assert "lib 1.0.0" in gnb(capsys, "p", "list", "-g")[1]
+        assert "no packages" in gnb(capsys, "p", "list")[1]
+
+
+@pytest.mark.parametrize(
+    "tool", [pytest.param("axel", marks=needs_axel), pytest.param("aria2c", marks=needs_aria2c),
+             pytest.param("wget", marks=needs_wget)],
+)
+def test_verbose_download_noise_stays_off_stdout(work, project, tool):
+    """Results are what a script captures: the downloader's live output must not leak there."""
+    result = subprocess.run(
+        [sys.executable, "-B", str(ROOT / "gnb"), "package", "fetch", "lib", "-v",
+         "--repos", str(project / "packages")],
+        capture_output=True, text=True, env={**os.environ, "GNB_DOWNLOADER": tool},
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"lib 1.0.0 -> {work / '.gnb' / 'packages' / 'lib' / '1.0.0'}\n"
+    assert f"downloader {tool}" in result.stderr
+    assert "fetching lib 1.0.0 (archive) ✓" in result.stderr

@@ -1,0 +1,157 @@
+"""Shared part of the backends that build packages with their own ninja-based build system.
+
+Such a package is a black box to GN: one GN action runs the package's ninja (`runner.py`)
+and a few `config`s carry its usage requirements (`interface.py`). A subclass only says how
+to configure the build system and how to read the interface back.
+"""
+
+import json
+import shutil
+from abc import abstractmethod
+from dataclasses import astuple
+from pathlib import Path
+
+from .. import GnbError, backends, log, utils
+from ..plan import Plan
+from ..plan.nodes import PackageNode
+from ..plan.toolchain import Toolchain
+from . import BuildBackend, interface, toolchain
+
+RUNNER = Path(__file__).resolve().parent / "runner.py"
+STATE_FILE = "gnb-state.json"
+
+
+class ExternalBackend(BuildBackend):
+    """A package built by a ninja-generating build system in `<out>/packages/<name>/build`."""
+
+    entry_file = ""  # the file that selects this backend, e.g. CMakeLists.txt
+    own_build = True
+
+    def __init__(self, plan: Plan):
+        super().__init__(plan)
+        self._interfaces: dict[str, interface.Interface] = {}
+
+    def interface_of(self, name: str, node: PackageNode) -> interface.Interface:
+        """`read_interface`, asked of the build system once until `configure`/`refresh`
+        may have changed the answer."""
+        if name not in self._interfaces:
+            self._interfaces[name] = self.read_interface(name, node)
+        return self._interfaces[name]
+
+    @property
+    def toolchain(self) -> Toolchain:
+        return self.plan.profile.toolchain
+
+    @abstractmethod
+    def run_configure(self, name: str, node: PackageNode, previous: dict) -> None:
+        """Run the build system's configure step into `node.out`.
+
+        `previous` is the state recorded by the last configure (see `extra_state`)."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def read_interface(self, name: str, node: PackageNode) -> interface.Interface:
+        raise NotImplementedError
+
+    @property
+    def sysroot(self) -> str:
+        """Where a cross build looks for the target's libraries and pkg-config files: the
+        toolchain's sysroot, else the one the compiler reports for itself; "" when neither.
+        (Only the toolchain's own is also given to the compiler as `--sysroot`: without one the
+        compiler uses its own.)"""
+        chain = self.toolchain
+        return chain.sysroot or toolchain.compiler_sysroot(chain.executable("cc"))
+
+    def pkg_config_libdirs(self) -> list[str]:
+        """Where a cross build may look for pkg-config files: the sysroot's, never the host's
+        (they describe the wrong machine, and a library found there links for the wrong cpu)."""
+        sysroot = self.sysroot
+        return [f"{sysroot}/usr/lib/pkgconfig", f"{sysroot}/usr/share/pkgconfig"] if sysroot else []
+
+    @staticmethod
+    def compile_flags(node: PackageNode, language_key: str) -> list[str]:
+        """The profile's compile flags for one language: cflags, the language's own, -D, -I."""
+        configs = node.configs
+        parts = [*configs.get("cflags", []), *configs.get(language_key, [])]
+        parts += [f"-D{define}" for define in configs.get("defines", [])]
+        parts += [f"-I{path}" for path in configs.get("include_dirs", [])]
+        return [str(part) for part in parts]
+
+    def state(self) -> dict:
+        """What the settings that cannot change in an existing build directory looked like."""
+        return {
+            "toolchain": [
+                *(self.toolchain.executable(key) for key in ("cc", "cxx", "ar")),
+                self.toolchain.sysroot,
+            ],
+            "launcher": self.launcher,
+            "target": list(astuple(self.plan.profile.target)),
+        }
+
+    def configure(self, name: str, node: PackageNode) -> None:
+        build = Path(node.out)
+        state_file = build / STATE_FILE
+        previous: dict = {}
+        if state_file.is_file():
+            try:
+                previous = json.loads(state_file.read_text(encoding="utf-8"))
+            except ValueError:
+                previous = {}
+        wanted = self.state()
+        if previous and {k: previous.get(k) for k in wanted} != wanted:
+            log.debug(f"{name}: toolchain changed, starting from an empty build directory")
+            shutil.rmtree(build)
+            previous = {}
+        build.mkdir(parents=True, exist_ok=True)
+        self._interfaces.pop(name, None)
+        self.run_configure(name, node, previous)
+        utils.atomic_write(state_file, json.dumps({**wanted, **self.extra_state(node)}) + "\n")
+
+    def extra_state(self, node: PackageNode) -> dict:
+        """More state to remember for the next configure (e.g. the option keys that were set)."""
+        return {}
+
+    def registration(self, name: str, node: PackageNode) -> str:
+        return interface.render(
+            name, self.interface_of(name, node), Path(node.out), self.out_dir,
+            backends.require_tool("ninja"), RUNNER, f"package {name!r}",
+        )
+
+    def refresh(self, name: str, node: PackageNode) -> None:
+        """Let the package's ninja regenerate its own build files (it reruns configure when
+        the package's build description changed)."""
+        self._interfaces.pop(name, None)
+        if (Path(node.out) / "build.ninja").is_file():
+            ninja = backends.require_tool("ninja")
+            utils.run_command([ninja, "-C", node.out, "build.ninja"], name)
+
+    def build(self, name: str, node: PackageNode, jobs: list[str]) -> None:
+        """Run the package's ninja here rather than inside the GN action: ninja shows the
+        output of an action only when it ends, so a long package build would look stuck.
+        The action then finds nothing to do (it still records what the build read)."""
+        targets = [rel for _, rel in interface.built_targets(
+            self.interface_of(name, node), Path(node.out)
+        )]
+        if not targets:
+            return
+        command = [backends.require_tool("ninja"), "-C", node.out, *jobs, *targets]
+        if log.is_verbose():
+            command.append("-v")
+        backends.run_ninja(command, name)
+
+    def clean(self, name: str, node: PackageNode) -> None:
+        if (Path(node.out) / "build.ninja").is_file():
+            ninja = backends.require_tool("ninja")
+            utils.run_command([ninja, "-C", node.out, "-t", "clean"], name)
+
+    def declared_libs(self, node: PackageNode) -> list[str]:
+        """The library targets the recipe lists (`exports.libs`, or a plain list); may be empty."""
+        exports = node.exports
+        return list((exports.get("libs") if isinstance(exports, dict) else exports) or [])
+
+    def exported_targets(self, name: str, node: PackageNode) -> list[str]:
+        """The library targets the recipe exports; for backends that cannot find them out."""
+        libs = self.declared_libs(node)
+        if not libs:
+            raise GnbError(f"package {name!r}: a {self.name} package must declare exports libs")
+        return libs

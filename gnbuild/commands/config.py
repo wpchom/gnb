@@ -1,0 +1,89 @@
+"""Configuration command: parse inputs and publish the build plan."""
+
+import argparse
+import tomllib
+from pathlib import Path
+
+from .. import log
+from ..backends.project import OutputDir
+from ..package.cache import Cache
+from ..plan import Plan
+from . import Command, add_download_args, read_download_settings
+
+
+def _setting(text: str) -> tuple[str, object]:
+    key, separator, value = text.partition("=")
+    if not separator or not key:
+        raise argparse.ArgumentTypeError("expected KEY=TOML_VALUE")
+    try:
+        return key, tomllib.loads(f"value = {value}")["value"]
+    except (tomllib.TOMLDecodeError, KeyError) as error:
+        raise argparse.ArgumentTypeError(f"invalid TOML value in {text!r}: {error}") from error
+
+
+def _describe(plan: Plan) -> None:
+    profile, project = plan.profile, plan.project
+    log.result(f"profile  {profile.name} ({profile.path}) toolchain={profile.toolchain.name}")
+    log.result(f"project  {project.name or '(unnamed)'} {project.version} root={project.root}")
+    log.result(f"  configs: {project.configs}")
+    log.result(f"  options: {project.options}")
+    for name in plan.order:
+        package = plan.packages[name]
+        log.result(
+            f"package  {name}@{package.version} kind={package.kind} "
+            f"backend={package.backend} deps={package.deps}"
+        )
+        log.result(f"  source: {package.root}")
+        log.result(f"  configs: {package.configs}")
+        log.result(f"  options: {package.options}")
+
+
+class ConfigCommand(Command):
+    name = "config"
+    alias = "f"
+    help = "plan the build, fetch package sources and configure the output directory"
+
+    def add_args(self, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("out", type=Path, help="output directory for build.json")
+        parser.add_argument(
+            "-b", "--projectdir", type=Path, default=Path.cwd(), help="project directory"
+        )
+        parser.add_argument(
+            "-p", "--profile", type=Path,
+            help="profile TOML file (default: bundled none.toml)",
+        )
+        parser.add_argument(
+            "--configs", type=_setting, action="append", default=[], metavar="KEY=TOML",
+            help="project-only compile config override",
+        )
+        parser.add_argument(
+            "--options", type=_setting, action="append", default=[], metavar="KEY=TOML",
+            help="project-only option override",
+        )
+        parser.add_argument(
+            "-g", "--global", dest="global_cache", action="store_true",
+            help="use the global package cache ~/.gnb instead of ./.gnb",
+        )
+        parser.add_argument(
+            "--skip", action="store_true",
+            help="only make the plan: skip fetching package sources and configuring the build",
+        )
+        add_download_args(parser)
+        parser.add_argument(
+            "-v", "--verbose", action="store_true", help="print the resolved plan summary"
+        )
+
+    def run(self, args: argparse.Namespace) -> None:
+        settings, cache = read_download_settings(args), Cache.default_root(args.global_cache)
+        plan = Plan.create(
+            args.projectdir, args.out, args.profile,
+            configs=dict(args.configs), options=dict(args.options), cache=cache,
+            directories=Plan.fetch_repos(args.projectdir, cache, settings), settings=settings,
+        )
+        path = plan.write()
+        log.result(f"[plan] {path} profile={plan.profile.name} packages={len(plan.packages)}")
+        if not args.skip:
+            plan.fetch_sources()
+            OutputDir(plan).configure()
+        if args.verbose:
+            _describe(plan)

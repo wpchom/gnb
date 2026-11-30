@@ -1,0 +1,120 @@
+# The gcc style: command lines of GCC, clang and Emscripten, and GNU file names (`libx.a`,
+# `libx.so`, `x.elf`; `x.exe` for a Windows target, `x.wasm` for Emscripten's).
+#
+# A style defines `gnb_toolchain`, which `templates/BUILD.gn` calls with the toolchain gnb
+# resolved: prefix, cc, cxx, ar and sysroot (see gnbuild/toolchains/*.toml). What it does with
+# them, and how it names what it builds, is the style's own business.
+
+template("gnb_toolchain") {
+  toolchain(target_name) {
+    # a Windows host runs tools that end in .exe
+    if (host_os == "win") {
+      _extension = ".exe"
+    } else {
+      _extension = ""
+    }
+    _cc = "${invoker.prefix}${invoker.cc}${_extension}"
+    _cxx = "${invoker.prefix}${invoker.cxx}${_extension}"
+    _ar = "${invoker.prefix}${invoker.ar}${_extension}"
+
+    # the profile's cross target, forwarded to every compile/link invocation
+    _cross = ""
+    if (gnb_target_triple != "") {
+      _cross = "--target=${gnb_target_triple}"
+    }
+
+    # the toolchain's own sysroot, if it declares one
+    if (invoker.sysroot != "") {
+      _cross = "${_cross} \"--sysroot=${invoker.sysroot}\""
+    }
+
+    # file names (`output_prefix` and the extensions below)
+    if (target_os == "win") {
+      _executable_extension = ".exe"
+    } else if (target_os == "wasm") {
+      _executable_extension = ".wasm"
+    } else {
+      _executable_extension = ".elf"
+    }
+
+    _launcher = gnb_cc_launcher
+
+    tool("asm") {
+      depfile = "{{output}}.d"
+      depsformat = "gcc"
+      command = "${_launcher} ${_cc} ${_cross} -MMD -MF ${depfile} {{asmflags}} {{defines}} {{include_dirs}} -c {{source}} -o {{output}}"
+      outputs = [ "{{source_out_dir}}/{{source_name_part}}.o" ]
+      description = "AS {{output}}"
+    }
+
+    tool("cc") {
+      depfile = "{{output}}.d"
+      depsformat = "gcc"
+      command = "${_launcher} ${_cc} ${_cross} -MMD -MF ${depfile} {{cflags}} {{cflags_c}} {{defines}} {{include_dirs}} -c {{source}} -o {{output}}"
+      outputs = [ "{{source_out_dir}}/{{source_name_part}}.o" ]
+      description = "CC {{output}}"
+    }
+
+    tool("cxx") {
+      depfile = "{{output}}.d"
+      depsformat = "gcc"
+      command = "${_launcher} ${_cxx} ${_cross} -MMD -MF ${depfile} {{cflags}} {{cflags_cc}} {{defines}} {{include_dirs}} -c {{source}} -o {{output}}"
+      outputs = [ "{{source_out_dir}}/{{source_name_part}}.o" ]
+      description = "CXX {{output}}"
+    }
+
+    tool("alink") {
+      command = "${_ar} {{arflags}} -rcsD {{output}} {{inputs}}"
+      outputs = [ "{{output_dir}}/{{target_output_name}}{{output_extension}}" ]
+      default_output_dir = "{{target_out_dir}}"
+      default_output_extension = ".a"
+      output_prefix = "lib"
+      description = "AR {{output}}"
+    }
+
+    tool("solink") {
+      outfile = "{{output_dir}}/{{target_output_name}}{{output_extension}}"
+      rspfile = "${outfile}.rsp"
+      rspfile_content = "{{inputs}}"
+
+      command = "${_launcher} ${_cxx} ${_cross} {{ldflags}} -o \"${outfile}\" -shared -Wl,-soname,{{target_output_name}} -Wl,--start-group @\"${rspfile}\" {{solibs}} {{libs}} -Wl,--end-group"
+      outputs = [ outfile ]
+      default_output_dir = "{{root_out_dir}}"
+      default_output_extension = ".so"
+      output_prefix = "lib"
+      description = "SO {{output}}"
+    }
+
+    tool("link") {
+      lib_switch = "-l"
+      lib_dir_switch = "-L"
+      outfile = "{{output_dir}}/{{target_output_name}}{{output_extension}}"
+      rspfile = "${outfile}.rsp"
+      rspfile_content = "{{inputs}}"
+
+      command = "${_launcher} ${_cxx} ${_cross} {{ldflags}} -o \"${outfile}\" -Wl,--start-group @\"${rspfile}\" {{solibs}} {{libs}} -Wl,--end-group"
+      outputs = [ outfile ]
+      default_output_dir = "{{root_out_dir}}"
+      default_output_extension = _executable_extension
+      description = "LINK $outfile"
+    }
+
+    tool("stamp") {
+      if (host_os == "win") {
+        command = "cmd /c type nul > {{output}}"
+      } else {
+        command = "touch {{output}}"
+      }
+      description = "STAMP {{output}}"
+    }
+
+    tool("copy") {
+      if (host_os == "win") {
+        command = "cmd /c copy /Y {{source}} {{output}}"
+      } else {
+        command = "cp -af {{source}} {{output}}"
+      }
+      description = "COPY {{source}} {{output}}"
+    }
+  }
+}

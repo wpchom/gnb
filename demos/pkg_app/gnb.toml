@@ -1,0 +1,11 @@
+[project]
+name = "pkg_app"
+version = ""
+repos = ["packages"]
+
+[deps.gnlib]
+version = "1.0.0"
+options = { gnlib_level = 1 }
+
+[deps.multi]
+version = "1.0.0"

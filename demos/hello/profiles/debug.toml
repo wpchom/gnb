@@ -1,0 +1,5 @@
+[profile]
+toolchain = "gcc"
+
+[configs]
+cflags = ["-Og", "-g"]

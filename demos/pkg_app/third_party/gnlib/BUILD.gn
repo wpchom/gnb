@@ -1,0 +1,24 @@
+# gnlib has no build system of its own; this BUILD.gn is the package entry.
+declare_args() {
+  # consumers set it in [deps.gnlib.options] of the project or of a profile
+  gnlib_level = 1
+}
+
+_defs = []
+if (gnlib_level >= 2) {
+  _defs = [ "FEATURE_ON" ]
+}
+
+config("gnlib_public") {
+  include_dirs = [ "include" ]
+  defines = _defs
+}
+
+source_set("gnlib") {
+  sources = [ "gnlib.c" ]
+  public_configs = [ ":gnlib_public" ]
+}
+
+group("default") {
+  public_deps = [ ":gnlib" ]
+}

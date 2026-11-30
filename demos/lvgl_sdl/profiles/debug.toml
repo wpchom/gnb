@@ -1,0 +1,6 @@
+[profile]
+name = "debug"
+toolchain = "gcc"
+
+[configs]
+cflags = ["-Og", "-g"]

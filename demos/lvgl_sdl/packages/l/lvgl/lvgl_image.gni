@@ -1,0 +1,148 @@
+# lvgl_image: convert images to LVGL C arrays with LVGL's own
+# scripts/LVGLImage.py and compile them with the target that depends on this
+# one. The converter checks formats and parameters and reports its own errors;
+# this only passes them on.
+#
+#   lvgl_image("icons") {
+#     inputs = [
+#       {
+#         src = "assets/power.png"
+#         name = "icon_power"              # the C symbol; the file is <name>.c
+#         format = "ARGB8888"              # --cf (default ARGB8888)
+#       },
+#       {
+#         src = "assets/logo.png"
+#         name = "img_logo"
+#         compress = "NONE"                # a key here overrides the default of `args`
+#       },
+#     ]
+#     args = {                             # optional defaults for every image
+#       format = "I8"
+#       compress = "LZ4"                   # NONE, RLE or LZ4; omitted: what lv_conf.h allows
+#       align = 4                          # --align (stride alignment in bytes)
+#       background = "0xffffff"            # --background (formats without alpha)
+#       premultiply = true                 # --premultiply
+#       rgb565dither = true                # --rgb565dither
+#       nemagfx = true                     # --nemagfx
+#     }
+#     deps = [ ":lvgl" ]                   # the generated sources include lvgl.h
+#   }
+#
+# Compression follows the project's lv_conf.h (the LV_BUILD_CONF_PATH option of
+# the lvgl package): LZ4, else RLE, when LV_BIN_DECODER_RAM_LOAD is on, else
+# none. An explicit compress needs the decoder enabled there. The image is
+# converted again when lv_conf.h, the
+# converter or an argument changes. Declare it with LV_IMAGE_DECLARE(<name>).
+
+template("lvgl_image") {
+  _package = exec_script("${gnb_template_dir}/package_info.py",
+                         [
+                           rebase_path("${gnb_output_dir}/build.json"),
+                           "lvgl",
+                         ],
+                         "json",
+                         [ "${gnb_output_dir}/build.json" ])
+  _wrapper = _package.pkgdir + "/lvgl_image.py"
+  _output = "$target_gen_dir/$target_name"
+  _converted = []
+  _names = []
+
+  foreach(_input, invoker.inputs) {
+    assert(defined(_input.src) && defined(_input.name),
+           "lvgl_image(\"$target_name\"): every input needs src and name")
+    _src = _input.src
+    _name = _input.name
+    assert(filter_include(_names, [ _name ]) == [],
+           "lvgl_image(\"$target_name\"): the symbol \"$_name\" is used twice")
+    _names += [ _name ]
+    _options = {
+    }  # GN refuses to replace a nonempty scope left by the previous image
+    _options = {
+      if (defined(invoker.args)) {
+        forward_variables_from(invoker.args, "*")
+      }
+      forward_variables_from(_input,
+                             "*",
+                             [
+                               "src",
+                               "name",
+                             ])
+    }
+    _target = "${target_name}_${_name}"
+
+    action(_target) {
+      script = _wrapper
+      sources = [ _src ]
+      outputs = [ "$_output/${_name}.c" ]
+      depfile = "${outputs[0]}.d"
+      args = [
+        "--plan",
+        rebase_path("${gnb_output_dir}/build.json", root_build_dir),
+        "--lvgl",
+        _package.srcdir,
+        "--depfile",
+        rebase_path(depfile, root_build_dir),
+        "--output",
+        rebase_path(outputs[0], root_build_dir),
+      ]
+      if (defined(_options.compress)) {
+        args += [
+          "--compress",
+          _options.compress,
+        ]
+      }
+      _format = "ARGB8888"
+      if (defined(_options.format)) {
+        _format = _options.format
+      }
+      args += [
+        "--",
+        "--ofmt",
+        "C",
+        "--cf",
+        _format,
+        "--name",
+        _name,
+        "-o",
+        rebase_path(_output, root_build_dir),
+      ]
+      if (defined(_options.align)) {
+        args += [
+          "--align",
+          "${_options.align}",
+        ]
+      }
+      if (defined(_options.background)) {
+        args += [
+          "--background",
+          "${_options.background}",
+        ]
+      }
+      if (defined(_options.premultiply) && _options.premultiply) {
+        args += [ "--premultiply" ]
+      }
+      if (defined(_options.rgb565dither) && _options.rgb565dither) {
+        args += [ "--rgb565dither" ]
+      }
+      if (defined(_options.nemagfx) && _options.nemagfx) {
+        args += [ "--nemagfx" ]
+      }
+      args += [ rebase_path(_src, root_build_dir) ]
+    }
+    _converted += [ ":$_target" ]
+  }
+
+  source_set(target_name) {
+    sources = []
+    deps = _converted
+    foreach(_target, _converted) {
+      sources += get_target_outputs(_target)
+    }
+    if (defined(invoker.deps)) {
+      deps += invoker.deps
+    }
+    if (defined(invoker.defines)) {
+      defines = invoker.defines
+    }
+  }
+}

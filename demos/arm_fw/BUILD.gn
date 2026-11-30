@@ -1,0 +1,12 @@
+# Builds on the host by default; `-p profiles/arm.toml` cross-builds it for bare-metal ARM.
+gnb_package("mylib") {
+}
+
+static_library("fw") {
+  sources = [ "fw.c" ]
+  deps = [ ":mylib" ]
+}
+
+group("default") {
+  deps = [ ":fw" ]
+}

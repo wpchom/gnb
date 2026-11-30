@@ -1,0 +1,167 @@
+# lvgl_font: convert fonts to LVGL C files with lv_font_conv (through npx:
+# Node.js and npm needed; the first build fetches the tool, pinned in
+# lvgl_font.py) and compile them with the target that depends on this one. The
+# tool checks the parameters and reports its own errors.
+#
+#   lvgl_font("fonts") {
+#     inputs = [
+#       {
+#         src = "fonts/ui.ttf"
+#         name = "ui"                      # the symbol is <name>_<size>, the file <name>_<size>.c
+#         size = 32                        # at 160 DPI, see dpi
+#       },
+#       {
+#         src = "fonts/ui.ttf"
+#         name = "ui"
+#         size = 48
+#         range = "0x20-0xFF"              # a key here overrides the default of `args`
+#       },
+#     ]
+#     args = {                             # optional defaults for every font
+#       bpp = 4                            # --bpp: 1, 2, 3, 4 or 8 (required)
+#       range = "0x20-0x7F"                # --range and/or --symbols (at least one)
+#       symbols = "0123456789℃"
+#       dpi = 0                            # 0: LV_DPI_DEF of lv_conf.h; 160: pixels as given
+#       compress = true                    # default false; needs LV_USE_FONT_COMPRESSED
+#       prefilter = false                  # default true; false: --no-prefilter
+#       kerning = false                    # default true; false: --no-kerning
+#       autohint = "strong"                # default, off or strong
+#       force_fast_kern_format = true      # default false
+#       fallback = "lv_font_montserrat_14" # the C font symbol for missing glyphs
+#     }
+#     deps = [ ":lvgl" ]                   # the generated sources include lvgl.h
+#   }
+#
+# The size is a logical size at 160 DPI. The font is rasterized for the
+# project's DPI (the LV_DPI_DEF of its lv_conf.h, found like lvgl_image does):
+# max(1, (dpi * size + 80) / 160) pixels, so DPI 260 turns size 32 into 52. It
+# is converted again when lv_conf.h or an
+# argument changes. Declare it with LV_FONT_DECLARE(<name>_<size>).
+
+template("lvgl_font") {
+  _package = exec_script("${gnb_template_dir}/package_info.py",
+                         [
+                           rebase_path("${gnb_output_dir}/build.json"),
+                           "lvgl",
+                         ],
+                         "json",
+                         [ "${gnb_output_dir}/build.json" ])
+  _wrapper = _package.pkgdir + "/lvgl_font.py"
+  _output = "$target_gen_dir/$target_name"
+  _converted = []
+  _symbols = []
+
+  foreach(_input, invoker.inputs) {
+    assert(defined(_input.src) && defined(_input.name) && defined(_input.size),
+           "lvgl_font(\"$target_name\"): every input needs src, name and size")
+    _src = _input.src
+    _symbol = "${_input.name}_${_input.size}"
+    assert(filter_include(_symbols, [ _symbol ]) == [],
+           "lvgl_font(\"$target_name\"): the symbol \"$_symbol\" is used twice")
+    _symbols += [ _symbol ]
+    _options = {
+    }  # GN refuses to replace a nonempty scope left by the previous font
+    _options = {
+      if (defined(invoker.args)) {
+        forward_variables_from(invoker.args, "*")
+      }
+      forward_variables_from(_input,
+                             "*",
+                             [
+                               "src",
+                               "name",
+                               "size",
+                             ])
+    }
+    _target = "${target_name}_${_symbol}"
+
+    action(_target) {
+      script = _wrapper
+      sources = [ _src ]
+      outputs = [ "$_output/${_symbol}.c" ]
+      depfile = "${outputs[0]}.d"
+      args = [
+        "--plan",
+        rebase_path("${gnb_output_dir}/build.json", root_build_dir),
+        "--depfile",
+        rebase_path(depfile, root_build_dir),
+        "--output",
+        rebase_path(outputs[0], root_build_dir),
+        "--size",
+        "${_input.size}",
+      ]
+      if (defined(_options.dpi)) {
+        args += [
+          "--dpi",
+          "${_options.dpi}",
+        ]
+      }
+      args += [
+        "--",
+        "--format",
+        "lvgl",
+        "--font",
+        rebase_path(_src, root_build_dir),
+        "--lv-font-name",
+        _symbol,
+        "--output",
+        rebase_path(outputs[0], root_build_dir),
+      ]
+      if (defined(_options.bpp)) {
+        args += [
+          "--bpp",
+          "${_options.bpp}",
+        ]
+      }
+      if (defined(_options.range)) {
+        args += [
+          "--range",
+          _options.range,
+        ]
+      }
+      if (defined(_options.symbols)) {
+        args += [
+          "--symbols",
+          _options.symbols,
+        ]
+      }
+      if (!defined(_options.compress) || !_options.compress) {
+        args += [ "--no-compress" ]
+      }
+      if (defined(_options.prefilter) && !_options.prefilter) {
+        args += [ "--no-prefilter" ]
+      }
+      if (defined(_options.kerning) && !_options.kerning) {
+        args += [ "--no-kerning" ]
+      }
+      if (defined(_options.force_fast_kern_format) &&
+          _options.force_fast_kern_format) {
+        args += [ "--force-fast-kern-format" ]
+      }
+      if (defined(_options.autohint) && _options.autohint != "default") {
+        args += [ "--autohint-${_options.autohint}" ]
+      }
+      if (defined(_options.fallback)) {
+        args += [
+          "--lv-fallback",
+          _options.fallback,
+        ]
+      }
+    }
+    _converted += [ ":$_target" ]
+  }
+
+  source_set(target_name) {
+    sources = []
+    deps = _converted
+    foreach(_target, _converted) {
+      sources += get_target_outputs(_target)
+    }
+    if (defined(invoker.deps)) {
+      deps += invoker.deps
+    }
+    if (defined(invoker.defines)) {
+      defines = invoker.defines
+    }
+  }
+}

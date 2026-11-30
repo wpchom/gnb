@@ -1,0 +1,87 @@
+"""Run a package's own ninja build for a GN action and report what it read.
+
+GN executes this file as a standalone script (it imports nothing from gnbuild):
+
+    runner.py --depfile F --output O --dir D --targets T... -- COMMAND...
+
+COMMAND is the package's build command (normally `ninja -C D T...`). Its output is shown only
+when it fails: `gnb build` has already built the package with output shown live, so on
+success there is nothing to say. Then a depfile `O: <inputs>` is written for the outer ninja.
+It lists every source and header the nested build read, plus its own manifest, so the outer
+build reruns this action exactly when the nested build would have something to do. A
+dependency on a nested build that is declared by hand would go stale silently; this one
+cannot.
+"""
+
+import argparse
+import os
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+
+
+def read_inputs(ninja: str, build_dir: str, targets: list[str]) -> set[str]:
+    """Absolute paths of the files outside `build_dir` that `targets` were built from."""
+    found: set[str] = set()
+    listings = [
+        [ninja, "-C", build_dir, "-t", "inputs", "-0", "-E", *targets],
+        [ninja, "-C", build_dir, "-t", "deps"],
+    ]
+    for command in listings:
+        result = subprocess.run(command, capture_output=True, text=True, errors="replace")
+        if result.returncode:
+            continue
+        if "inputs" in command:
+            found.update(result.stdout.split("\0"))
+        else:  # `-t deps` prints "target: #deps N ..." then four-space indented paths
+            found.update(
+                line[4:] for line in result.stdout.splitlines() if line.startswith("    ")
+            )
+    root = os.path.abspath(build_dir)
+    paths = set()
+    for item in found:
+        if not item:
+            continue
+        path = os.path.normpath(os.path.join(root, item))
+        inside = path == root or path.startswith(root + os.sep)
+        if not inside and os.path.exists(path):
+            paths.add(path)
+    manifest = os.path.join(root, "build.ninja")
+    if os.path.exists(manifest):
+        paths.add(manifest)
+    return paths
+
+
+def escape(path: str) -> str:
+    """A path as one depfile token (Makefile syntax: backslash-escaped spaces)."""
+    return path.replace("\\", "\\\\").replace(" ", "\\ ").replace("#", "\\#").replace("$", "$$")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--depfile", required=True)
+    parser.add_argument("--output", required=True)
+    parser.add_argument("--dir", required=True)
+    parser.add_argument("--targets", nargs="*", default=[])
+    parser.add_argument("--ninja", default="ninja")
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if not command:
+        parser.error("no build command given")
+    build = subprocess.run(
+        command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"
+    )
+    if build.returncode:
+        sys.stderr.write(build.stdout)
+        return 1
+    paths = sorted(read_inputs(args.ninja, args.dir, args.targets))
+    os.makedirs(os.path.dirname(os.path.abspath(args.depfile)), exist_ok=True)
+    with open(args.depfile, "w", encoding="utf-8") as stream:
+        stream.write(f"{escape(args.output)}: {' '.join(escape(path) for path in paths)}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

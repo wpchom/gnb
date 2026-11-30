@@ -1,0 +1,11 @@
+[profile]
+name = "html"
+toolchain = "emscripten"
+
+[platform]
+os = "wasm"
+cpu = "wasm32"
+
+[configs]
+cflags = ["-O2", "-sUSE_SDL=2"]
+ldflags = ["-sUSE_SDL=2", "-sALLOW_MEMORY_GROWTH=1"]

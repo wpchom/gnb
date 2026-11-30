@@ -1,0 +1,320 @@
+"""Build plan: parse inputs (tomlparse, semver), solve packages (solver), publish build.json."""
+
+import json
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from .. import GnbError, log, utils
+from ..package import repos, sources
+from ..package.cache import Cache
+from ..package.download import DownloadSettings
+from . import tomlparse, validate
+from .inputs import Profile
+from .nodes import PackageNode, ProfileNode, ProjectNode
+from .solver import Solver
+from .toolchain import Toolchain
+
+PLAN_SCHEMA = 1
+PLAN_FILE = "build.json"
+
+# compiler launchers tried, in order, when a profile omits `launcher`
+LAUNCHER_CANDIDATES = ("sccache", "ccache")
+
+
+def _package_toolchain(
+    name: str, node: PackageNode, project_dir: Path, profile: Path
+) -> tuple[Toolchain, Path]:
+    """The `toolchain.toml` beside the package's recipe. Its relative sysroot is relative to the
+    unpacked package, and it must stay inside the package (that or the recipe directory)."""
+    if node.kind != "binary":  # only a binary package has its bindirs on PATH
+        raise GnbError(
+            f"{profile}: package {name!r} is kind {node.kind!r}; a toolchain package must be "
+            'kind = "binary"'
+        )
+    directory = Path(node.recipe).parent
+    file = directory / tomlparse.TOOLCHAIN_FILE
+    if not file.is_file():
+        raise GnbError(
+            f"{profile}: package {name!r} has no {file.name} beside its recipe, so it cannot be "
+            "the profile's toolchain"
+        )
+    variables = {
+        "project_dir": str(project_dir), "pkgdir": str(directory), "srcdir": node.root,
+        "version": node.version,
+    }
+    table = tomlparse.load_toolchain(file, variables, Path(node.root))
+    sysroot = table.get("sysroot")
+    if sysroot and not any(
+        Path(sysroot).is_relative_to(Path(root).resolve()) for root in (node.root, directory)
+    ):
+        raise GnbError(f"{file}: sysroot {sysroot!r} is outside the package")
+    return Toolchain.from_table(f"@{name}", table), file
+
+
+def _resolve_toolchain(
+    profile: Profile, packages: dict[str, PackageNode], project_dir: Path
+) -> tuple[Toolchain, Path | None]:
+    """The profile's toolchain, and the file to fingerprint unless it is a builtin one: that
+    builtin by name, a toml of its own, or the `toolchain.toml` of a package (`@name`)."""
+    wanted = profile.toolchain or tomlparse.HOST_TOOLCHAIN
+    if profile.toolchain_package:
+        name = profile.toolchain_package
+        return _package_toolchain(name, packages[name], project_dir, profile.path)
+    if wanted.endswith(".toml") or "/" in wanted:
+        file = Path(wanted)
+        file = (file if file.is_absolute() else profile.path.parent / file).resolve()
+        return Toolchain.from_table(str(file), tomlparse.load_toolchain(file)), file
+    file = tomlparse.BUILTIN_TOOLCHAINS / f"{wanted}.toml"
+    if not file.is_file():
+        builtin = ", ".join(sorted(p.stem for p in tomlparse.BUILTIN_TOOLCHAINS.glob("*.toml")))
+        raise GnbError(
+            f"{profile.path}: toolchain {wanted!r} is neither a builtin ({builtin}), a .toml "
+            "file nor a package (@name)"
+        )
+    return Toolchain.from_table(wanted, tomlparse.load_toolchain(file)), None
+
+
+def _find_launcher(requested: str | None, where: Path) -> str:
+    """The launcher command to record: "" for none; None auto-detects on PATH."""
+    if requested is None:
+        found = (name for name in LAUNCHER_CANDIDATES if utils.find_tool(name))
+        name = next(found, "")
+        log.debug(f"launcher: {name or 'none found'}")
+        return name
+    if requested and not utils.find_tool(requested):
+        raise GnbError(f"{where}: launcher {requested!r} not found on PATH")
+    return requested
+
+
+def _validate_digest(value: object, where: str) -> None:
+    if value is not None and (
+        not isinstance(value, str) or len(value) != 64
+        or any(char not in "0123456789abcdef" for char in value)
+    ):
+        raise GnbError(f"invalid generated input fingerprints in {where}")
+
+
+def _digest_of(path: Path) -> str | None:
+    """The sha256 of a configuration input, None when it does not exist."""
+    try:
+        return utils.sha256_of_file(path) if path.exists() else None
+    except OSError as error:
+        raise GnbError(f"cannot read configuration input {path}: {error}") from error
+
+
+@dataclass
+class Plan:
+    cache: str  # package cache root, fixed at config time
+    profile: ProfileNode
+    project: ProjectNode
+    packages: dict[str, PackageNode]
+    order: list[str]  # dependency-first package names
+    inputs: dict[str, str | None]  # input file -> sha256 (None: missing)
+    download: DownloadSettings  # how sources are fetched; `gnb build -c` plans again with it
+
+    @property
+    def path(self) -> Path:
+        return Path(self.project.out) / PLAN_FILE
+
+    @staticmethod
+    def fetch_repos(
+        root: Path, cache: Path | None = None, settings: DownloadSettings = DownloadSettings()
+    ) -> list[Path]:
+        """The recipe repositories of the project at `root` as local directories, in lookup
+        order. This is the step that may fetch remote ones into the cache (on first use);
+        `Plan.create` only reads."""
+        root = Path(root).resolve()
+        cache = Cache(cache if cache is not None else Cache.default_root())
+        return repos.local_dirs(tomlparse.load_project(root).repos, root, cache, settings)
+
+    @classmethod
+    def create(
+        cls,
+        root: Path,
+        out: Path,
+        profile: Path | None = None,
+        *,
+        configs: dict | None = None,
+        options: dict | None = None,
+        cache: Path | None = None,
+        directories: list[Path] | None = None,
+        settings: DownloadSettings = DownloadSettings(),
+    ) -> "Plan":
+        """Parse project, profile and recipes into a plan; nothing is written or fetched.
+
+        `directories` are the recipe repositories as `Plan.fetch_repos` returns them; without
+        them the project's local repositories are used, and a remote one is an error.
+        """
+        root, out = Path(root).resolve(), Path(out).resolve()
+        if not root.is_dir():
+            raise GnbError(f"project directory not found: {root}")
+        if out.exists() and not out.is_dir():
+            raise GnbError(f"output path is not a directory: {out}")
+        project = tomlparse.load_project(root)
+        selected = tomlparse.load_profile(
+            Path(profile).resolve() if profile is not None else None
+        )
+        config_file = root / tomlparse.GNB_TOML
+        extra_configs = validate.configs(config_file, "config overrides", configs or {})
+        extra_options = validate.options(config_file, "option overrides", options or {})
+        cache = Cache(cache if cache is not None else Cache.default_root())
+        log.debug(f"project {root}, profile {selected.name}, cache {cache.root}")
+        if directories is None:
+            directories = repos.existing_dirs(project.repos, root)
+        packages, order = Solver(project, selected, out, cache, directories).solve()
+        toolchain, toolchain_file = _resolve_toolchain(selected, packages, root)
+        inputs = {config_file, selected.path.resolve()}
+        inputs.update(Path(node.recipe) for node in packages.values())
+        if toolchain_file is not None:
+            inputs.add(toolchain_file)
+        stamps = {str(path): _digest_of(path) for path in sorted(inputs)}
+        return cls(
+            cache=str(cache.root),
+            profile=ProfileNode(
+                path=str(selected.path.resolve()), name=selected.name,
+                toolchain=toolchain,
+                launcher=_find_launcher(selected.launcher, selected.path),
+                target=selected.target,
+            ),
+            project=ProjectNode.from_inputs(
+                root, out, project, selected, extra_configs, extra_options
+            ),
+            packages=packages,
+            order=order,
+            inputs=stamps,
+            download=settings,
+        )
+
+    @classmethod
+    def load(cls, out: Path) -> "Plan":
+        """Read <out>/build.json, as written by `gnb config`."""
+        path = Path(out).resolve() / PLAN_FILE
+        try:
+            plan = _read_plan(path)
+        except (OSError, UnicodeError) as error:
+            raise GnbError(f"cannot read configuration {path}: {error}") from error
+        if plan is None:
+            raise GnbError(f"{path} not found; run `gnb config` first")
+        return plan
+
+    def replan(self) -> "Plan":
+        """The plan `gnb config` would make now from the arguments recorded in this one (project
+        directory, profile, cache, overrides, download settings): edited inputs are read again.
+        Remote recipe repositories are fetched, as `gnb config` does before `create`."""
+        root, cache = Path(self.project.root), Path(self.cache)
+        return Plan.create(
+            root, Path(self.project.out), Path(self.profile.path),
+            configs=self.project.config_overrides, options=self.project.option_overrides,
+            cache=cache, directories=Plan.fetch_repos(root, cache, self.download),
+            settings=self.download,
+        )
+
+    def check_inputs(self) -> None:
+        """Refuse a plan whose inputs (gnb.toml, profile, recipes, toolchain file) changed
+        since `gnb config`: the packages and their versions are fixed at that time."""
+        changed = [
+            name for name, digest in self.inputs.items() if _digest_of(Path(name)) != digest
+        ]
+        if changed:
+            more = f" and {len(changed) - 3} more" if len(changed) > 3 else ""
+            raise GnbError(
+                f"{self.path}: changed since `gnb config`: {', '.join(changed[:3])}{more}; "
+                "run `gnb config` again"
+            )
+
+    @classmethod
+    def from_json(cls, data: object, path: Path) -> "Plan":
+        """Validate decoded build.json; malformed or foreign data raises GnbError."""
+        schema = data.get("schema") if isinstance(data, dict) else None
+        if type(schema) is not int or schema != PLAN_SCHEMA:
+            raise GnbError(f"invalid generated configuration: {path}")
+        for key, kind in (
+            ("cache", str), ("profile", dict), ("project", dict), ("packages", dict),
+            ("order", list), ("inputs", dict), ("download", dict),
+        ):
+            if not isinstance(data.get(key), kind):
+                raise GnbError(f"invalid generated configuration: {path}")
+        order, packages = data["order"], data["packages"]
+        if (
+            not all(isinstance(name, str) for name in order)
+            or len(order) != len(packages) or set(order) != set(packages)
+        ):
+            raise GnbError(f"invalid generated dependency order in {path}")
+        for name, digest in data["inputs"].items():
+            if not isinstance(name, str):
+                raise GnbError(f"invalid generated input fingerprints in {path}")
+            _validate_digest(digest, str(path))
+        proxy, jobs = data["download"].get("proxy"), data["download"].get("jobs")
+        if (
+            set(data["download"]) != {"proxy", "jobs"}
+            or not (proxy is None or isinstance(proxy, str)) or type(jobs) is not int
+        ):
+            raise GnbError(f"invalid generated download settings in {path}")
+        return cls(
+            cache=data["cache"],
+            profile=ProfileNode.from_json(data["profile"], f"profile in {path}"),
+            project=ProjectNode.from_json(data["project"], f"project in {path}"),
+            packages={
+                name: PackageNode.from_json(node, f"package {name!r} in {path}")
+                for name, node in packages.items()
+            },
+            order=order,
+            inputs=data["inputs"],
+            download=DownloadSettings(proxy, jobs),
+        )
+
+    def to_json(self) -> dict:
+        return {"schema": PLAN_SCHEMA, **asdict(self)}
+
+    def dumps(self) -> str:
+        try:
+            return json.dumps(
+                self.to_json(), indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False
+            ) + "\n"
+        except (TypeError, ValueError) as error:
+            raise GnbError(f"configuration is not JSON-compatible: {error}") from error
+
+    def fetch_sources(self) -> None:
+        """Make every package source available in the cache, dependencies first."""
+        cache = Cache(self.cache)
+        for name in self.order:
+            node = self.packages[name]
+            path = sources.fetch(
+                name, node.version, node.url, node.hash, cache, Path(node.recipe).parent,
+                self.download,
+            )
+            if str(path) != node.root:
+                raise GnbError(f"{name}: fetched to {path}, but the plan expects {node.root}")
+
+    def write(self) -> Path:
+        """Atomically publish the plan (mode 0600); refuse foreign or corrupt files."""
+        path, out = self.path, Path(self.project.out)
+        text = self.dumps()
+        try:
+            saved = _read_plan(path)
+            if saved is not None:
+                if (saved.project.root, saved.project.out) != (self.project.root, self.project.out):
+                    raise GnbError(f"{out} belongs to another project or output directory")
+                if saved.dumps() == text:
+                    path.chmod(0o600)
+                    return path
+            utils.ensure_ignored_dir(out)
+            utils.atomic_write(path, text)
+        except (OSError, UnicodeError) as error:
+            raise GnbError(f"cannot write configuration {path}: {error}") from error
+        return path
+
+
+def _read_plan(path: Path) -> Plan | None:
+    """The validated plan at `path`, or None if absent; links are refused."""
+    if path.is_symlink():
+        raise GnbError(f"refusing symlink configuration: {path}")
+    if not path.exists():
+        return None
+    if path.stat().st_nlink > 1:
+        raise GnbError(f"refusing hard link configuration: {path}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise GnbError(f"invalid generated configuration {path}: {error}") from error
+    return Plan.from_json(data, path)

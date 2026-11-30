@@ -1,0 +1,71 @@
+gnb_package("lvgl") {
+}
+
+lvgl_image("assets") {
+  inputs = [
+    {
+      src = "src/img/dot_blue.png"
+      name = "dot_blue"
+      format = "I8"
+    },
+    {
+      src = "src/img/dot_red.png"
+      name = "dot_red"
+      format = "I8"
+    },
+  ]
+
+  deps = [ ":lvgl" ]
+}
+
+lvgl_font("fonts") {
+  inputs = [
+    {
+      src = "src/fonts/unscii-8.ttf"
+      name = "unscii"
+      size = 16
+    },
+  ]
+
+  args = {
+    bpp = 1
+    range = "0x20-0x7F"
+    dpi = 160  # pixels as given: this demo's lv_conf.h has another LV_DPI_DEF
+  }
+
+  deps = [ ":lvgl" ]
+}
+
+executable("lvgl_demo") {
+  sources = [
+    "src/main.c",
+    "src/mouse_cursor_icon.c",
+  ]
+
+  if (target_os == "wasm") {
+    sources += [ "src/port_wasm.c" ]
+    inputs = [ "src/lvgl_shell.html" ]
+    ldflags = [
+      "--shell-file",
+      rebase_path(inputs[0], root_build_dir),
+      "-sSINGLE_FILE=1",
+    ]
+    output_extension = "html"
+  } else {
+    sources += [ "src/port_host.c" ]
+  }
+
+  # lv_conf.h comes with lvgl (LV_BUILD_CONF_PATH in gnb.toml), so no
+  # defines = [ "LV_CONF_PATH=..." ] is needed here.
+  deps = [
+    ":assets",
+    ":fonts",
+    ":lvgl",
+  ]
+
+  libs = [
+    "SDL2",
+    "m",
+    "pthread",
+  ]
+}

@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 4.2)
+project(multi C)
+add_library(a STATIC a.c)
+target_include_directories(a PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+add_library(b STATIC b.c)
+target_include_directories(b PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)

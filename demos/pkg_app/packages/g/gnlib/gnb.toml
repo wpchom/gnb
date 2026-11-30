@@ -1,0 +1,11 @@
+[package]
+name = "gnlib"
+kind = "source"
+
+[version.default]
+url = "../../../third_party/gnlib"
+
+[version.default.exports]
+libs = ["gnlib"]
+
+[version."1.0.0"]

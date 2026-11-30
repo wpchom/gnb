@@ -1,0 +1,15 @@
+[package]
+name = "mesonlib"
+kind = "source"
+
+[version.default]
+url = "../../../third_party/mesonlib"
+entry = "meson.build"
+
+# meson cannot say which flags are public, so the recipe does
+[version.default.exports]
+libs = ["mesonlib"]
+include_dirs = ["include"]
+defines = ["MESONLIB_PUBLIC=1"]
+
+[version."1.0.0"]

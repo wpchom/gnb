@@ -1,0 +1,3 @@
+cc = "gcc"
+cxx = "g++"
+ar = "gcc-ar"

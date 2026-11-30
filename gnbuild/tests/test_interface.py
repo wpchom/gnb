@@ -1,0 +1,127 @@
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from gnbuild import GnbError
+from gnbuild.backends.interface import Interface, TargetInterface, render
+
+from .conftest import needs_gn
+
+OUT = Path("/o")
+BUILD = OUT / "packages" / "p" / "build"
+RUNNER = Path("/r/runner.py")
+
+
+def target(name, **kwargs):
+    kwargs.setdefault("artifact", f"{BUILD}/lib{name}.a")
+    return TargetInterface(name=name, **kwargs)
+
+
+def text(interface, package="p"):
+    return render(package, interface, BUILD, OUT, "/usr/bin/ninja", RUNNER, "package 'p'")
+
+
+def gn_accepts(source: str) -> bool:
+    result = subprocess.run(
+        ["gn", "format", "--stdin"], input=source, capture_output=True, text=True
+    )
+    return result.returncode == 0
+
+
+def test_closure_lists_dependencies_first_without_repeats():
+    a, b, c = target("a", link_deps=["b", "c"]), target("b", link_deps=["c"]), target("c")
+    interface = Interface({"a": a, "b": b, "c": c}, ["a", "b"])
+    assert [t.name for t in interface.closure()] == ["c", "b", "a"]
+
+
+def test_closure_leaves_out_targets_nothing_exports_needs():
+    interface = Interface({"a": target("a"), "unused": target("unused")}, ["a"])
+    assert [t.name for t in interface.closure()] == ["a"]
+
+
+@needs_gn
+def test_the_registration_is_valid_gn():
+    interface = Interface(
+        {
+            "a": target(
+                "a", link_deps=["b"], include_dirs=["/inc"], cflags=["-isystem", "/s"],
+                defines=['LV_CONF="/x y/c.h"', "A=$HOME"], system_libs=["m"],
+            ),
+            "b": target("b", link_deps=["h"]),
+            "h": TargetInterface("h", include_dirs=["/h"]),  # header-only
+        },
+        ["a"],
+    )
+    assert gn_accepts(text(interface))
+
+
+def test_defines_with_quotes_and_dollars_are_escaped():
+    rendered = text(Interface({"a": target("a", defines=['X="a b"', "Y=$Z"])}, ["a"]))
+    assert 'defines = ["X=\\"a b\\"", "Y=\\$Z"]' in rendered
+
+
+def test_built_artifacts_are_declared_outputs_and_consumers_wait_for_the_action():
+    interface = Interface({"a": target("a", link_deps=["b"]), "b": target("b")}, ["a"])
+    rendered = text(interface)
+    assert 'outputs = [ "$root_build_dir/packages/p/build/libb.a", ' in rendered
+    assert '"$root_build_dir/packages/p/build/liba.a" ]' in rendered
+    assert (
+        'group("a") {\n  public_configs = [ ":a_public" ]\n  public_deps = [ ":p__build" ]'
+        in rendered
+    )
+    assert 'group("default") {\n  public_deps = [ ":a" ]' in rendered
+
+
+def test_a_consumer_links_the_dependencies_but_gets_only_the_targets_own_requirements():
+    interface = Interface(
+        {
+            "a": target("a", link_deps=["b"], defines=["A"]),
+            "b": target("b", defines=["B"]),
+        },
+        ["a"],
+    )
+    rendered = text(interface)
+    assert 'config("a_public") {\n  defines = ["A"]\n  configs = [ ":a_link" ]' in rendered
+    assert 'config("a_link") {' in rendered and 'configs = [ ":b_link" ]' in rendered
+    assert ":b_public" not in rendered.split('config("a_public")')[1].split("}")[0]
+
+
+def test_link_options_and_directories_reach_the_consumers_link():
+    rendered = text(Interface(
+        {"a": target("a", ldflags=["-Wl,--gc-sections"], lib_dirs=["/opt/x/lib"])}, ["a"]
+    ))
+    assert 'ldflags = ["-Wl,--gc-sections"]' in rendered
+    assert 'lib_dirs = ["/opt/x/lib"]' in rendered
+
+
+def test_libraries_outside_the_build_directory_are_linked_not_built():
+    external = target("e", artifact="/usr/lib/libx.a")
+    rendered = text(Interface({"a": target("a", link_deps=["e"]), "e": external}, ["a"]))
+    assert '"/usr/lib/libx.a"' in rendered
+    assert "usr/lib" not in rendered.split("config(")[0]  # not an action output
+
+
+def test_a_header_only_package_has_no_action():
+    rendered = text(Interface({"h": TargetInterface("h", include_dirs=["/h"])}, ["h"]))
+    assert "action(" not in rendered and "public_deps = [ \":p__build\"" not in rendered
+    assert 'group("h")' in rendered and 'group("default")' in rendered
+
+
+@pytest.mark.parametrize("name", ["default", "p__build", "x_link", "x_public"])
+def test_names_gnb_generates_are_refused(name):
+    with pytest.raises(GnbError, match="clashes with a name gnb generates"):
+        text(Interface({name: target(name)}, [name]))
+
+
+def test_names_gn_cannot_use_are_refused():
+    with pytest.raises(GnbError, match="not usable as a GN target name"):
+        text(Interface({"a b": target("a b")}, ["a b"]))
+
+
+def test_the_depfile_and_ninja_command_are_relative_to_the_build_directory():
+    rendered = text(Interface({"a": target("a")}, ["a"]))
+    assert 'depfile = "$root_build_dir/packages/p/gen/p.d"' in rendered
+    assert 'rebase_path("$root_build_dir/packages/p/gen/p.d", root_build_dir)' in rendered
+    assert '"-C",\n    "packages/p/build",\n    "liba.a",' in rendered
+    assert 'script = "/r/runner.py"' in rendered
