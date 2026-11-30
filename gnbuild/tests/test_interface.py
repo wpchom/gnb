@@ -124,7 +124,8 @@ def test_a_file_built_once_is_declared_once():
     rendered = text(Interface({"a": a, "b": b}, ["a", "b"]))
     declared = rendered.split("outputs = [")[1].split("]")[0]
     assert declared.count("shared.o") == 1  # one build makes it, however many link it
-    assert rendered.count('"$root_build_dir/packages/p/build/shared.o"') == 3  # + two configs
+    # two configs, and one `--link` that places it in an importing package's graph
+    assert rendered.count('"$root_build_dir/packages/p/build/shared.o"') == 3 + 1
 
 
 def test_a_target_of_several_files_does_not_hide_libraries_outside_the_build_directory():
@@ -166,9 +167,14 @@ def test_names_gn_cannot_use_are_refused():
         text(Interface({"a b": target("a b")}, ["a b"]))
 
 
-def test_the_depfile_and_ninja_command_are_relative_to_the_build_directory():
+def test_the_action_builds_the_package_where_it_lives_and_links_its_files_where_it_is_imported():
+    """Every dependent package imports this registration into its own `gn gen`, so the
+    declared paths follow that build's `$root_build_dir`, while the one real build and the
+    nested ninja name the package's own build directory."""
     rendered = text(Interface({"a": target("a")}, ["a"]))
     assert 'depfile = "$root_build_dir/packages/p/gen/p.d"' in rendered
     assert 'rebase_path("$root_build_dir/packages/p/gen/p.d", root_build_dir)' in rendered
-    assert '"-C",\n    "packages/p/build",\n    "liba.a",' in rendered
+    assert 'outputs = [ "$root_build_dir/packages/p/build/liba.a" ]' in rendered
+    assert '"-C",\n    "/o/packages/p/build",\n    "liba.a",' in rendered
+    assert '"--link",\n    "/o/packages/p/build/liba.a",\n    rebase_path("$root_build_dir/packages/p/build/liba.a", root_build_dir),' in rendered
     assert 'script = "/r/runner.py"' in rendered

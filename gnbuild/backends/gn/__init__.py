@@ -132,11 +132,20 @@ class GNBackend(ExternalBackend):
             described = json.loads(listing.read_text(encoding="utf-8"))["targets"]
         except (ValueError, KeyError) as error:
             raise GnbError(f"package {name!r}: unreadable {listing}: {error}") from error
+        # Only this package's own targets. Its `gn gen` also sees the packages it depends
+        # on — `gnb_package` puts their registrations on the graph — as forwarding groups
+        # whose only requirements are another package's files; those are gnb's, not this
+        # package's interface. A package's own target either builds something or asks
+        # something of its consumers, never *only* forwards to another package.
+        own = {
+            label: found for label, found in described.items()
+            if label.startswith("//") and not self._forwards_to_another_package(found)
+        }
         targets = {
             safe_name(label.rsplit(":", 1)[-1]): self._target_of(
-                node, root, label, found, described
+                node, root, label, found, own
             )
-            for label, found in sorted(described.items())
+            for label, found in sorted(own.items())
         }
         if node.is_project:
             # the project registers nothing and exports nothing: `introspect` is only asked
@@ -172,7 +181,11 @@ class GNBackend(ExternalBackend):
         # the target's own file first; a `source_set` has no archive, so its objects are
         # what a consumer links
         build = Path(node.builddir)
-        produced = list(found.get("outputs") or [])
+        # An action produces files a consumer compiles, never links: its `.c` is a
+        # `source_set`'s input, and both are reachable through that target.
+        produced = [] if found.get("type") in ("action", "action_forever") else list(
+            found.get("outputs") or []
+        )
         if not produced:
             for items in (found.get("source_outputs") or {}).values():
                 produced += list(items)
@@ -185,20 +198,20 @@ class GNBackend(ExternalBackend):
             name=safe_name(label.rsplit(":", 1)[-1]),
             artifact=artifact,
             include_dirs=[
-                self._absolute_path(Path(node.builddir), root, item) for item in fields["include_dirs"]
+                self._config_path(root, item) for item in fields["include_dirs"]
             ],
             defines=fields["defines"],
             cflags=cflags,
             ldflags=fields["ldflags"],
             lib_dirs=[
-                self._absolute_path(Path(node.builddir), root, item) for item in fields["lib_dirs"]
+                self._config_path(root, item) for item in fields["lib_dirs"]
             ],
             # `gn` merges these from the target and its deps; paths are rebased like the rest
             frameworks=self._target_paths(node, root, found, "frameworks"),
             weak_frameworks=self._target_paths(node, root, found, "weak_frameworks"),
             framework_dirs=self._target_paths(node, root, found, "framework_dirs"),
             libs=[
-                self._absolute_path(Path(node.builddir), root, item) for item in libs
+                self._config_path(root, item) for item in libs
             ] + extras,
             link_deps=[
                 safe_name(dep.rsplit(":", 1)[-1]) for dep in found.get("deps") or []
@@ -206,9 +219,18 @@ class GNBackend(ExternalBackend):
             ],
         )
 
+    @staticmethod
+    def _forwards_to_another_package(found: dict) -> bool:
+        """A `gnb_package` group: a group with no files of its own whose dependencies all lie
+        outside the package (GN writes those as absolute paths, its own as `//x`)."""
+        if found.get("type") != "group" or found.get("outputs") or found.get("source_outputs"):
+            return False
+        deps = found.get("deps") or []
+        return bool(deps) and all(not dep.startswith("//") for dep in deps)
+
     def _target_paths(self, node: PackageNode, root: Path, found: dict, key: str) -> list[str]:
         """A field `gn gen --ide=json` reports once per target (`frameworks` and the like)."""
-        return [self._absolute_path(Path(node.builddir), root, item) for item in found.get(key) or []]
+        return [self._config_path(root, item) for item in found.get(key) or []]
 
     def _config_values(self, node: PackageNode, root: Path, label: str) -> dict:
         """One config's fields; `gn desc` is asked once per config of a package."""
@@ -227,17 +249,27 @@ class GNBackend(ExternalBackend):
 
     @staticmethod
     def _absolute_path(build: Path, root: Path, item: str) -> str:
-        """A path from a GN config, made absolute; anything else (`-lm`, a bare name) stays.
+        """A file of the package, made absolute.
 
         `gn` prints a path as `//x` (under the package's root, whatever the `BUILD.gn` it
-        came from) or as an absolute one when it lies outside; those two are the only forms
-        a config's `libs`, `include_dirs` and `outputs` take."""
+        came from), as an absolute one when it lies outside, or relative to the build
+        directory for an output."""
         if item.startswith("//"):
             return str((root / item[2:]).resolve())
-        path = Path(item)
-        if path.is_absolute() or item.startswith("-"):
-            return str(path)  # an absolute path, or a linker switch
-        return str((build / path).resolve())  # relative to the package's build directory
+        if Path(item).is_absolute():
+            return item
+        return str((build / item).resolve())
+
+    @staticmethod
+    def _config_path(root: Path, item: str) -> str:
+        """An entry of a GN config: a path, or a linker switch or bare library name.
+
+        `include_dirs` and `libs` hold `//x` (under the package's root), an absolute path,
+        a `-` switch, or a bare name GN links as `-l<name>` (`m`, `SDL2`) — the last three
+        are passed on unchanged."""
+        if item.startswith("//"):
+            return str((root / item[2:]).resolve())
+        return item
 
     def _gn(self, args: list[str], root: Path, dotfile: Path, where: str) -> str:
         command = [

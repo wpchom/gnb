@@ -215,11 +215,21 @@ def render(
         gen_rel = Path(os.path.relpath(build_dir.parent / "gen", outdir)).as_posix()
         depfile = gntext.under("root_build_dir", f"{gen_rel}/{package}.d")
         targets = [gntext.string(rel) for rel in built]
-        ninja_literal, build_literal = gntext.string(ninja), gntext.string(build_rel)
+        # The nested build is the package's own, wherever this registration is imported:
+        # the project's graph and each dependent package's graph all run the same action.
+        ninja_literal = gntext.string(ninja)
+        build_literal = gntext.string(str(build_dir))
+        # An importing package's `gn gen` has this registration's outputs under *its* build
+        # directory; the runner links the one real file to each such place.
+        links: list[str] = []
+        for rel, declared in zip(built, outputs):
+            source = gntext.string(str(Path(build_dir) / rel))
+            links += [gntext.string("--link"), source, f"rebase_path({declared}, root_build_dir)"]
         args = [
             gntext.string("--depfile"), f"rebase_path({depfile}, root_build_dir)",
             gntext.string("--output"), f"rebase_path({outputs[0]}, root_build_dir)",
             gntext.string("--dir"), build_literal,
+            *links,
             gntext.string("--ninja"), ninja_literal, gntext.string("--targets"), *targets,
             gntext.string("--"), ninja_literal, gntext.string("-C"), build_literal, *targets,
         ]

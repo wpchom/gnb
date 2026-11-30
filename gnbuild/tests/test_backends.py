@@ -891,6 +891,56 @@ class TestGNPackage:
         build(capsys, work / "out")
         assert program(work / "out") == "5"
 
+    def test_a_gn_package_on_another_registers_only_its_own_targets(self, capsys, work):
+        """A GN package that uses another one has that registration in its own `gn gen`
+        (`gnb_package`), and the generated names there (`base_build`, `base_public`) are
+        gnb's, not this package's interface: reading them back would both clash with the
+        names gnb generates and link the dependency's files a second time."""
+        root = write_project(work / "app", "[versions.default.deps.mid]\n")
+        source = root / "third_party"
+        write_files(source / "base", {
+            "BUILD.gn": (
+                'config("base_public") { include_dirs = [ "include" ] }\n'
+                'static_library("base") {\n  sources = [ "base.c" ]\n'
+                '  public_configs = [ ":base_public" ]\n}\n'
+            ),
+            "include/base.h": "int base_value(void);\n",
+            "base.c": "int base_value(void) { return 4; }\n",
+        })
+        write_files(source / "mid", {
+            "BUILD.gn": (
+                'gnb_package("base") {}\n'
+                'config("mid_public") { include_dirs = [ "include" ] }\n'
+                'static_library("mid") {\n  sources = [ "mid.c" ]\n'
+                '  public_deps = [ ":base" ]\n  public_configs = [ ":mid_public" ]\n}\n'
+            ),
+            "include/mid.h": "int mid_value(void);\n",
+            "mid.c": '#include <base.h>\nint mid_value(void) { return base_value() + 1; }\n',
+        })
+        write_recipe(root / "packages", "base", {"1.0.0": ""}, url=str(source / "base"),
+                     extra='[versions.default.exports]\nlibs = ["base"]\n')
+        write_recipe(root / "packages", "mid", {"1.0.0": ""}, url=str(source / "mid"),
+                     extra='[versions.default.exports]\nlibs = ["mid"]\n'
+                           '[versions.default.deps.base]\n')
+        write_files(root, {
+            "main.c": (
+                '#include <stdio.h>\n#include "mid.h"\n'
+                'int main(void) { printf("%d\\n", mid_value()); return 0; }\n'
+            ),
+            "BUILD.gn": (
+                'gnb_package("base") {}\n\n'
+                'gnb_package("mid") {}\n\n'
+                'executable("app") {\n  sources = [ "main.c" ]\n'
+                '  deps = [\n    ":base",\n    ":mid",\n  ]\n}\n'
+            ),
+        })
+        code, _, err = gnb(capsys, "config", "out", "-b", root)
+        assert code == 0, err
+        registered = (work / "out" / "packages" / "mid" / "BUILD.gn").read_text()
+        assert 'config("base_public")' not in registered  # the dependency's, not mid's
+        build(capsys, work / "out")
+        assert program(work / "out") == "5"
+
     def test_editing_its_build_file_regenerates_the_graph_in_one_build(self, capsys, work):
         gnb(capsys, "config", "out", "-b", self.star_project(work))
         build(capsys, work / "out")
