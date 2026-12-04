@@ -464,6 +464,76 @@ mesh = static_library('mesh', 'mesh.cpp', include_directories: include_directori
         assert gnb(capsys, "config", "out", "-b", project)[0] == 0
         registered = (work / "out" / "packages" / "mesh" / "BUILD.gn").read_text()
         assert "-Wl,-z,defs" in registered
+    def test_a_meson_package_depends_on_a_gn_package_through_pkg_config(self, capsys, work):
+        """A dependency's requirements reach a meson package only through `dependency()`
+        (the `.pc` of every package, a GN one too), never its command line: without the
+        `dependency()` call the package does not compile."""
+        mesh = MESON_MESH["meson.build"].replace(
+            "mesh = static_library(", "star_dep = dependency('star')\nmesh = static_library("
+        ).replace("c_args: [", "dependencies: [star_dep], c_args: [")
+        files = {
+            **MESON_MESH, "meson.build": mesh,
+            "include/star.h": "int star_level(void);\n",
+            "mesh.c": '#include "mesh.h"\n#include "star.h"\n'
+                      "const char *mesh_greeting(void) { return GREETING + star_level() - 1; }\n",
+        }
+        project = write_native_project(
+            work / "app",
+            {"star": {"files": GN_STAR, "exports": 'libs = ["star"]'},
+             "mesh": {"files": files, "entry": "meson.build", "exports": MESH_EXPORTS}},
+            MESH_MAIN, '[versions.default.deps.mesh]\noptions = { greeting = "hello" }\n',
+        )
+        recipe = work / "app" / "packages" / "m" / "mesh" / "gnb.toml"
+        recipe.write_text(recipe.read_text() + '[versions."1.0.0".deps.star]\n')
+        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        assert (work / "out" / "packages" / "star" / "pkgconfig" / "star.pc").is_file()
+        build(capsys, work / "out")
+        assert program(work / "out") == "hello"  # star_level() is 1, so the offset is 0
+    def test_a_meson_command_line_carries_nothing_of_the_packages_dependencies(
+        self, capsys, work
+    ):
+        """What a dependency asks of its consumers reaches a package through its build
+        system (`dependency()`), so the configure command line carries the package's own
+        flags alone: a dependency's would otherwise arrive twice."""
+        project = write_native_project(
+            work / "app",
+            {"star": {"files": GN_STAR, "exports": 'libs = ["star"]'},
+             "mesh": {"files": MESON_MESH, "entry": "meson.build", "exports": MESH_EXPORTS}},
+            MESH_MAIN, "[versions.default.deps.mesh]\n",
+        )
+        recipe = work / "app" / "packages" / "m" / "mesh" / "gnb.toml"
+        recipe.write_text(recipe.read_text() + '[versions."1.0.0".deps.star]\n')
+        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        options = json.loads((work / "out" / "packages" / "mesh" / "build" / "meson-info"
+                              / "intro-buildoptions.json").read_text())
+        assert not [o for o in options if "STAR_LEVEL" in str(o["value"])]
+    @needs_cmake
+    def test_a_meson_package_finds_its_gnb_dependency_through_pkg_config(self, capsys, work):
+        """Meson finds a dependency through the `.pc` gnb writes for every package: the
+        dependency's own requirements reach the configure, and the interface the library
+        declares is collected even beside a dependency object gnb does not read."""
+        files = {
+            "meson.build": """project('mesh', 'c')
+zcalc = dependency('calc')
+mesh_pub = declare_dependency(include_directories: include_directories('include'))
+mesh = static_library('mesh', 'mesh.c', dependencies: [zcalc, mesh_pub])
+""",
+            "include/mesh.h": "int mesh_value(void);\n",
+            "mesh.c": '#include "mesh.h"\n#include "base.h"\nint mesh_value(void) { return base_value(); }\n',
+        }
+        main = '#include <stdio.h>\n#include "mesh.h"\nint main(void) { printf("%d\\n", mesh_value()); return 0; }\n'
+        project = write_native_project(
+            work / "app",
+            {"calc": {"files": CMAKE_CALC, "entry": "CMakeLists.txt"},
+             "mesh": {"files": files, "entry": "meson.build", "exports": 'libs = ["mesh"]'}},
+            main, "[versions.default.deps.mesh]\n",
+        )
+        recipe = work / "app" / "packages" / "m" / "mesh" / "gnb.toml"
+        recipe.write_text(recipe.read_text() + '[versions."1.0.0".deps.calc]\n')
+        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        assert (work / "out" / "packages" / "calc" / "pkgconfig" / "calc.pc").is_file()
+        build(capsys, work / "out")
+        assert program(work / "out") == "2"  # base_value: BASE_PRIV + 1
 
     def test_the_packages_and_their_targets_are_written_with_the_output_info(self, capsys, work):
         project = self.meson_project(work)
@@ -550,6 +620,34 @@ class TestCrossCompile:
         ]
         assert f"pkg_config_libdir = {meson_list([f'{root}/{r}' for r in listed])}" in cross
         assert f"sys_root = {meson_string(root)}" in cross
+
+    @needs_meson
+    def test_a_meson_packages_dependency_is_found_in_a_cross_build_too(self, capsys, work, arm):
+        """The dependency's `.pc` directory travels in the cross file (`pkg_config_libdir`),
+        since the environment of a cross configure is the build machine's."""
+        mesh = MESON_MESH["meson.build"].replace(
+            "mesh = static_library(", "star_dep = dependency('star')\nmesh = static_library("
+        ).replace("c_args: [", "dependencies: [star_dep], c_args: [")
+        files = {
+            **MESON_MESH, "meson.build": mesh,
+            "include/star.h": "int star_level(void);\n",
+            "mesh.c": '#include "mesh.h"\n#include "star.h"\n'
+                      "const char *mesh_greeting(void) { return GREETING + star_level() - 1; }\n",
+        }
+        project = write_native_project(
+            work / "app",
+            {"star": {"files": GN_STAR, "exports": 'libs = ["star"]'},
+             "mesh": {"files": files, "entry": "meson.build", "exports": MESH_EXPORTS}},
+            MESH_MAIN, '[versions.default.deps.mesh]\noptions = { greeting = "hello" }\n',
+        )
+        recipe = work / "app" / "packages" / "m" / "mesh" / "gnb.toml"
+        recipe.write_text(recipe.read_text() + '[versions."1.0.0".deps.star]\n')
+        assert gnb(capsys, "config", "out", "-b", project, "-p", arm)[0] == 0
+        cross = (work / "out" / "packages" / "mesh" / "build" / "gnb-cross.ini").read_text()
+        star_pc = work / "out" / "packages" / "star" / "pkgconfig"
+        assert f"pkg_config_libdir = {meson_list([str(star_pc)])}" in cross
+        build(capsys, work / "out")  # the ARM binary is built, not run
+        assert elf_machine(work / "out" / "app.elf") == ELF_MACHINE_ARM
 
     def test_a_profile_for_another_cpu_than_its_compiler_is_refused_before_building(
         self, capsys, work, arm
@@ -952,6 +1050,40 @@ class TestGNPackage:
         )
         build(capsys, work / "out")
         assert program(work / "out") == "9"
+    def test_a_dependency_reaches_only_the_targets_that_use_it(self, capsys, work):
+        """A package's public flags come through GN (`gnb_package`), target by target: a
+        target that does not depend on the package compiles without them. Merging them into
+        the project's own config would give them to every target."""
+        root = self.star_project(work)
+        write_files(root, {
+            "main.c": (
+                '#include <stdio.h>\n#include "star.h"\n#ifndef STAR_LEVEL\n'
+                '#error "a target that uses star must see its defines"\n#endif\n'
+                'int main(void) { printf("%d\\n", star_level()); return 0; }\n'
+            ),
+            "BUILD.gn": (
+                'gnb_package("star") {}\n\n'
+                'executable("app") { sources = [ "main.c" ] deps = [ ":star" ] }\n'
+                'executable("bystander") { sources = [ "bystander.c" ] }\n'
+            ),
+            "bystander.c": (
+                '#ifdef STAR_LEVEL\n#error "a target that does not use star must not see '
+                'its defines"\n#endif\nint main(void) { return 0; }\n'
+            ),
+        })
+        write_files(root / "third_party" / "star", {
+            "star.c": (
+                '#include "star.h"\nint star_level(void) {\n'
+                '#ifdef STAR_LEVEL\n  return STAR_LEVEL;\n#else\n  return 0;\n#endif\n}\n'
+            )
+        })
+        assert gnb(capsys, "config", "out", "-b", root)[0] == 0
+        dotfile = (work / "out" / ".gn").read_text()
+        assert "STAR_LEVEL" not in dotfile  # the project's config is the profile's alone
+        build(capsys, work / "out")
+        assert program(work / "out") == "1"  # app: star's defines reached it through GN
+        result = subprocess.run([work / "out" / "bystander.elf"], capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr  # built, so it compiled without them
 
 
 class TestProject:

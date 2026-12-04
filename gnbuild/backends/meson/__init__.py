@@ -26,6 +26,7 @@ from pathlib import Path
 from ... import GnbError, backends, log, utils
 from ...plan.nodes import PackageNode
 from ...plan.target import CPUS, OSES, host
+from .. import cps
 from ..external import ExternalBackend
 from ..interface import Interface, TargetInterface
 from . import ast_parse
@@ -56,11 +57,21 @@ class MesonBackend(ExternalBackend):
     # the languages gnb predicts; a record in a language gnb does not predict is not evidence
     LANGUAGES = ("c", "cpp")
 
-    def environment(self) -> dict:
-        """Compilers for a native configure: meson reads CC, CXX and AR.
+    def pkg_config_dirs(self, name: str, node: PackageNode) -> list[str]:
+        """The directories holding the `.pc` of each of the package's dependencies, those
+        of dependencies first (pkg-config then expands their `Requires` itself)."""
+        return [
+            str(self.package_dir(dep) / cps.PKG_CONFIG_SUBDIR)
+            for dep in self._deps_closure(name, node)
+        ]
+
+    def environment(self, name: str, node: PackageNode) -> dict:
+        """Compilers for a native configure: meson reads CC, CXX and AR; and the pkg-config
+        files of the package's dependencies come first in its search path.
 
         A cross configure takes its tools from the cross file instead: meson applies these
-        variables to the build machine, not to the target."""
+        variables to the build machine, not to the target. Its dependencies' pkg-config
+        files travel in the cross file too (see `write_cross_file`)."""
         toolchain, env = self.toolchain, dict(os.environ)
         if self.plan.profile.cross:
             return env
@@ -68,6 +79,11 @@ class MesonBackend(ExternalBackend):
         for variable, key in (("CC", "cc"), ("CXX", "cxx")):
             env[variable] = launcher + toolchain.executable(key)
         env["AR"] = toolchain.executable("ar")
+        pkg_dirs = self.pkg_config_dirs(name, node)
+        if pkg_dirs:
+            env["PKG_CONFIG_PATH"] = os.pathsep.join(
+                pkg_dirs + ([env["PKG_CONFIG_PATH"]] if env.get("PKG_CONFIG_PATH") else [])
+            )
         return env
 
 
@@ -127,8 +143,9 @@ class MesonBackend(ExternalBackend):
         sysroot = self.toolchain.sysroot
         return flags + ([f"--sysroot={sysroot}"] if sysroot else [])
 
-    def write_cross_file(self, node: PackageNode) -> Path:
-        """`<build>/gnb-cross.ini`: the profile's target and the toolchain's tools."""
+    def write_cross_file(self, name: str, node: PackageNode) -> Path:
+        """`<build>/gnb-cross.ini`: the profile's target, the toolchain's tools and the
+        pkg-config that reads the gnb packages' `.pc` files, from the build machine."""
         target, toolchain = self.plan.profile.target, self.toolchain
         cpu, os_name = target.cpu_info, target.os_info
         launcher = [self.launcher] if self.launcher else []
@@ -138,6 +155,11 @@ class MesonBackend(ExternalBackend):
         for key, tool in (("c", "cc"), ("cpp", "cxx")):
             sections.append(f"{key} = {listed([*launcher, toolchain.executable(tool)])}")
         sections.append(f"ar = {listed([toolchain.executable('ar')])}")
+        if self.pkg_config_dirs(name, node):
+            # meson looks for no pkg-config of its own in a cross build (`allow_default_for_cross`
+            # is false), so the one reading the gnb packages' `.pc` is named here: the build
+            # machine's, on directories of gnb's own — what they list was built for the target
+            sections.append(f"pkg-config = {quoted(backends.require_tool('pkg-config'))}")
         sections += [
             "[host_machine]",
             f"system = {quoted(os_name.meson)}",
@@ -147,21 +169,19 @@ class MesonBackend(ExternalBackend):
             "[properties]",
             "needs_exe_wrapper = true",
         ]
-        sections.append(f"pkg_config_libdir = {listed(self.pkg_config_libdirs())}")
+        sections.append("pkg_config_libdir = " + listed([
+            *self.pkg_config_dirs(name, node), *self.pkg_config_libdirs(),
+        ]))
         if self.sysroot:
             sections.append(f"sys_root = {quoted(self.sysroot)}")
         path = Path(node.builddir) / CROSS_FILE
         utils.atomic_write(path, "\n".join(sections) + "\n")
         return path
 
-    def arguments(
-        self, node: PackageNode, language_key: str, configs: dict | None = None
-    ) -> list[str]:
-        return [*self.cross_flags(), *self.compile_flags(node, language_key, configs)]
+    def arguments(self, node: PackageNode, language_key: str) -> list[str]:
+        return [*self.cross_flags(), *self.compile_flags(node, language_key)]
 
-    def _run_configure(
-        self, name: str, node: PackageNode, dropped: list[str], configs: dict | None = None
-    ) -> None:
+    def _run_configure(self, name: str, node: PackageNode, dropped: list[str]) -> None:
         """Meson's own `setup` is idempotent, and options are re-set every time; `dropped`
         needs no unsetting here."""
         source = Path(node.entry).parent
@@ -169,17 +189,16 @@ class MesonBackend(ExternalBackend):
         if (Path(node.builddir) / "meson-private").is_dir():
             command.append("--reconfigure")
         if self.plan.profile.cross:
-            command += ["--cross-file", str(self.write_cross_file(node))]
-        merged = configs if configs is not None else node.configs
-        link_args = meson_list([*self.cross_flags(), *merged.get("ldflags", [])])
+            command += ["--cross-file", str(self.write_cross_file(name, node))]
+        link_args = meson_list([*self.cross_flags(), *node.configs.get("ldflags", [])])
         command += [
             node.builddir, str(source),
-            f"-Dc_args={meson_list(self.arguments(node, 'cflags_c', merged))}",
-            f"-Dcpp_args={meson_list(self.arguments(node, 'cflags_cc', merged))}",
+            f"-Dc_args={meson_list(self.arguments(node, 'cflags_c'))}",
+            f"-Dcpp_args={meson_list(self.arguments(node, 'cflags_cc'))}",
             f"-Dc_link_args={link_args}", f"-Dcpp_link_args={link_args}",
         ]
         command += [f"-D{key}={meson_value(value)}" for key, value in node.options.items()]
-        utils.run_command(command, f"package {name!r}: meson setup", env=self.environment())
+        utils.run_command(command, f"package {name!r}: meson setup", env=self.environment(name, node))
 
     def _introspect_targets(self, name: str, node: PackageNode) -> Interface:
         out = utils.run_command(

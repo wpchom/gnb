@@ -43,15 +43,12 @@ class GNBackend(ExternalBackend):
 
     # ---- one package
 
-    def _run_configure(
-        self, name: str, node: PackageNode, dropped: list[str], configs: dict | None = None
-    ) -> None:
+    def _run_configure(self, name: str, node: PackageNode, dropped: list[str]) -> None:
         """`gn gen` is idempotent — no environment check, nothing to unset."""
         root = Path(node.entry).parent
         dotfile = Path(node.builddir) / PACKAGE_DOTFILE
         dotfile.parent.mkdir(parents=True, exist_ok=True)
-        merged = configs if configs is not None else node.configs
-        utils.atomic_write(dotfile, self.package_dotfile_text(node, merged))
+        utils.atomic_write(dotfile, self.package_dotfile_text(node))
         self._gn(
             ["gen", str(node.builddir), "--ide=json"], root, dotfile, f"package {name!r}: gn gen",
         )
@@ -112,12 +109,11 @@ class GNBackend(ExternalBackend):
             "",
         ])
 
-    def package_dotfile_text(self, node: PackageNode, configs: dict | None = None) -> str:
+    def package_dotfile_text(self, node: PackageNode) -> str:
         """One package's own `.gn`: its own options only (the project's are the project's)."""
         root = Path(node.entry).parent
         return self.dotfile_text(
-            root.name, node.version, str(root),
-            configs if configs is not None else node.configs, node.options,
+            root.name, node.version, str(root), node.configs, node.options,
         )
 
     def _introspect_targets(self, name: str, node: PackageNode) -> Interface:

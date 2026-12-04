@@ -181,23 +181,28 @@ def _interface_of(
     target: str, dep_names: list[str], assignments: dict, root: Path, where: str
 ) -> dict[str, list[str]] | None:
     """One library's public requirements from the dependency objects it names.
-    None when the library names no dependency (nothing to collect: the recipe's
-    `exports` is the interface) or any of them holds something no literal can
-    express."""
+    None when the library names no `declare_dependency` (nothing to collect: the
+    recipe's `exports` is the interface) or one of them computes a keyword.
+
+    A dependency object that is no `declare_dependency` (a system library's, or another
+    gnb package's) is skipped: its requirements are its own, and the consumer meets them
+    through that package or the system."""
     if not dep_names:
         return None
     interface = {key: [] for key in ("include_dirs", "defines", "cflags", "ldflags", "libs")}
+    declared = False  # whether any of the objects is a `declare_dependency`
     for dep_name in dep_names:
         kwargs = _dependency_kwargs(dep_name, assignments)
         if kwargs is None:
-            return None  # a dependency gnb does not know: a system one or computed
+            continue  # not a declare_dependency: its requirements are not this library's
+        declared = True
         try:
             for kwarg in kwargs:
                 _apply_kwarg(interface, kwarg, assignments, root, target, dep_name, where)
         except _ComputedValue as computed:
             log.debug(f"{where}: {target}: {computed}")
             return None
-    return interface
+    return interface if declared else None  # nothing declared: the recipe's `exports` is the interface
 
 
 def _dependency_kwargs(dep_name: str, assignments: dict) -> list | None:
@@ -215,6 +220,8 @@ def _apply_kwarg(
 ) -> None:
     """Fold one dependency-object keyword into the interface being collected."""
     key = kwarg.get("key", {}).get("value")
+    if key == "dependencies":  # the objects it names are the library's own, handled there
+        return
     values = _literals(kwarg.get("val"), assignments)
     if values is None:
         raise _ComputedValue(target, dep_name, key, where)

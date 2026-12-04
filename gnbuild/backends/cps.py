@@ -3,9 +3,9 @@
 A `.cps` document describes one package only: a component per target (usage
 requirements as consumers see them) and the components a consumer gets by
 default. It never names another package — the dependency graph lives in the
-plan, and gnb merges the files in its configure loop. `cps_document` and
-`write_cps` turn an `Interface` into such a document; `read_cps` turns one
-back; `compile_flags_of_document` is what the configure loop injects.
+plan, and each build system meets it in its own way (`gnb_package`, `find_package`,
+`dependency()`). `cps_document` and `write_cps` turn an `Interface` into such a
+document, and `read_cps` turns one back.
 
 Component fields map to `TargetInterface` fields: `includes` ← `include_dirs`,
 `definitions` ← `defines`, `compile_flags` ← `cflags`, `link_flags` ←
@@ -28,6 +28,8 @@ from .interface import Interface, TargetInterface
 CPS_VERSION = "0.15.0"
 # the directory segment cmake's find_package searches: <prefix>/<name>/cps/
 CPS_SUBDIR = "cps"
+# the directory pkg-config searches below a prefix it is given: <prefix>/pkgconfig/
+PKG_CONFIG_SUBDIR = "pkgconfig"
 # component types, by what an artifact is (see `_component_type`)
 COMPONENT_TYPES = ("archive", "dylib", "interface")
 
@@ -43,6 +45,9 @@ def cps_document(
     return {
         "cps_version": CPS_VERSION,
         "name": name,
+        # where this file sits below the package's prefix: CMake refuses a `.cps`
+        # without it (or an absolute `prefix`), and it is the layout gnb writes
+        "cps_path": f"@prefix@/{name}/{CPS_SUBDIR}",
         "version": version,
         "components": components,
         "default_components": list(interface.exports),
@@ -58,6 +63,36 @@ def write_cps(
     path = directory / f"{name}.cps"
     document = cps_document(name, version, interface, where)
     utils.atomic_write(path, json.dumps(document, indent=2) + "\n")
+    return path
+
+def write_pkg_config(
+    interface: Interface, package_dir: Path, name: str, version: str, requires: list[str]
+) -> Path:
+    """Write `<package_dir>/pkgconfig/<name>.pc`, the pkg-config view of a package's `.cps`
+    (the same interface `read_cps` gives), for the build systems that find their
+    dependencies through pkg-config (meson's `dependency()`).
+
+    One library per package: what its default components ask of a consumer, the files
+    they link first. A `.pc` is a line-based format, so a flag may not contain a newline.
+    """
+    lines = [f"Name: {name}", "Description: a gnb package", f"Version: {version}"]
+    if requires:
+        lines.append("Requires: " + ", ".join(requires))
+    flags: list[str] = []
+    link: list[str] = []
+    for target in interface.closure():
+        flags += [f"-I{path}" for path in target.include_dirs]
+        flags += [f"-D{define}" for define in target.defines]
+        flags += list(target.cflags)
+        link += ([target.artifact] if target.artifact else []) + list(target.libs)
+        link += [f"-L{path}" for path in target.lib_dirs] + list(target.ldflags)
+    if any("\n" in flag for flag in flags + link):
+        raise GnbError(f"package {name!r}: a flag with a newline cannot be written to a .pc file")
+    lines += ["Cflags: " + " ".join(flags), "Libs: " + " ".join(link)]
+    directory = package_dir / PKG_CONFIG_SUBDIR
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{name}.pc"
+    utils.atomic_write(path, "\n".join(lines) + "\n")
     return path
 
 
@@ -81,19 +116,6 @@ def read_cps(path: Path, where: str) -> Interface:
     if missing:
         raise GnbError(f"{where}: {path}: default components {', '.join(missing)} are missing")
     return Interface(targets=targets, exports=list(exports))
-
-
-def compile_flags_of_document(document: dict, where: str) -> list[str]:
-    """The public compile flags of the default components and everything they
-    require, as `-I`/`-D`/raw flags in dependency order, first occurrence wins."""
-    flags: list[str] = []
-    seen: set[str] = set()
-    for component in _closure_of(document, where):
-        items = [f"-I{directory}" for directory in component.get("includes") or []]
-        items += _define_flags(component.get("definitions"))
-        items += list(component.get("compile_flags") or [])
-        flags += [item for item in items if item not in seen and not seen.add(item)]
-    return flags
 
 
 def _component_of(target: TargetInterface) -> dict:
@@ -229,34 +251,3 @@ def _defines_of(definitions: object) -> list[str]:
             ]
     return names
 
-
-def _define_flags(definitions: object) -> list[str]:
-    """The `-D` compiler flags of CPS `definitions` (any config)."""
-    return [f"-D{name}" for name in _defines_of(definitions)]
-
-
-def _closure_of(document: dict, where: str) -> list[dict]:
-    """The default components and everything they require, dependencies first."""
-    components = document.get("components") or {}
-    if not isinstance(components, dict):
-        raise GnbError(f"{where}: CPS document has no 'components' object")
-    order: list[str] = []
-    seen: set[str] = set()
-
-    def visit(name: str) -> None:
-        if name in seen:
-            return
-        seen.add(name)
-        component = components.get(name)
-        if not isinstance(component, dict):
-            raise GnbError(f"{where}: CPS component {name!r} is not an object")
-        for dep in component.get("requires") or []:
-            if not (isinstance(dep, str) and dep.startswith(":")):
-                raise GnbError(f"{where}: CPS requires {dep!r} must name a component")
-            visit(dep[1:])
-        order.append(name)
-    for name in document.get("default_components") or []:
-        if not isinstance(name, str):
-            raise GnbError(f"{where}: CPS default component {name!r} is not a name")
-        visit(name)
-    return [components[name] for name in order]

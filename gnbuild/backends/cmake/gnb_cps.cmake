@@ -82,7 +82,12 @@ function(gnb_classify_links target deps syslib)
       endif()
       foreach(entry IN LISTS item)
         if(TARGET "${entry}")
-          list(APPEND found "${entry}")
+          # another package's target (imported by `find_package`) is not this package's:
+          # it has a `.cps` and a registration of its own, which gnb links
+          get_target_property(imported "${entry}" IMPORTED)
+          if(NOT imported)
+            list(APPEND found "${entry}")
+          endif()
         else()
           list(APPEND sys "${entry}")
         endif()
@@ -311,6 +316,7 @@ function(gnb_cps_write)
   set(document "{
   \"cps_version\": \"0.15.0\",
   \"name\": \"${GNB_PACKAGE_NAME}\",
+  \"cps_path\": \"@prefix@/${GNB_PACKAGE_NAME}/cps\",
   \"version\": \"${json_version}\",
   \"components\": {${components}
   },

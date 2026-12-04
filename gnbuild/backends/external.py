@@ -40,13 +40,10 @@ class ExternalBackend(BuildBackend):
         return self.plan.profile.toolchain
 
     @abstractmethod
-    def _run_configure(
-        self, name: str, node: PackageNode, dropped: list[str], configs: dict | None = None
-    ) -> None:
+    def _run_configure(self, name: str, node: PackageNode, dropped: list[str]) -> None:
         """Run the build system's configure step into `node.builddir`.
 
-        `dropped` are the option keys an earlier configure set and the plan no longer has;
-        `configs` is the merged compile table the configure loop computed."""
+        `dropped` are the option keys an earlier configure set and the plan no longer has."""
         raise NotImplementedError
 
     @abstractmethod
@@ -84,17 +81,12 @@ class ExternalBackend(BuildBackend):
 
 
     @staticmethod
-    def compile_flags(
-        node: PackageNode, language_key: str, configs: dict | None = None
-    ) -> list[str]:
-        """The compile flags for one language: cflags, the language's own, -D, -I.
-
-        `configs` is the merged table the configure loop computed (a dependency's flags
-        first); without it the package's own."""
-        configs = configs if configs is not None else node.configs
-        parts = [*configs.get("cflags", []), *configs.get(language_key, [])]
-        parts += [f"-D{define}" for define in configs.get("defines", [])]
-        parts += [f"-I{path}" for path in configs.get("include_dirs", [])]
+    def compile_flags(node: PackageNode, language_key: str) -> list[str]:
+        """The package's own compile flags for one language: cflags, the language's own,
+        -D, -I."""
+        parts = [*node.configs.get("cflags", []), *node.configs.get(language_key, [])]
+        parts += [f"-D{define}" for define in node.configs.get("defines", [])]
+        parts += [f"-I{path}" for path in node.configs.get("include_dirs", [])]
         return [str(part) for part in parts]
 
     def configure_environment(self) -> tuple:
@@ -119,13 +111,9 @@ class ExternalBackend(BuildBackend):
         """Whether `recorded` is what `configure_environment` would produce now."""
         return recorded == self.configure_environment()
 
-    def configure(
-        self, name: str, node: PackageNode, configs: dict | None = None, *,
-        dropped: list[str] = (),
-    ) -> None:
-        """Prepare the package's build directory; `configs` is the merged table the configure
-        loop computed (see `OutputDir._compile_configs`), `dropped` the option keys an
-        earlier configure set and the plan no longer has.
+    def configure(self, name: str, node: PackageNode, *, dropped: list[str] = ()) -> None:
+        """Prepare the package's build directory; `dropped` the option keys an earlier
+        configure set and the plan no longer has.
 
         A build directory configured for another environment is emptied first: cmake and
         meson cannot change compilers within an existing one. The evidence is the build
@@ -141,7 +129,7 @@ class ExternalBackend(BuildBackend):
         build.mkdir(parents=True, exist_ok=True)
         self._interfaces.pop(name, None)
         self._cps.pop(name, None)
-        self._run_configure(name, node, list(dropped), configs)
+        self._run_configure(name, node, list(dropped))
 
     def clear_build_directory(self, node: PackageNode, build: Path) -> None:
         """Empty a build directory for a configure from scratch. The project's is the

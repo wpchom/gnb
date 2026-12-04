@@ -10,7 +10,6 @@
 """
 
 import functools
-import json
 import os
 import time
 from collections.abc import Iterator
@@ -134,57 +133,6 @@ class OutputDir:
             else:
                 os.environ["PATH"] = saved
 
-    def _compile_configs(self, name: str, node: PackageNode) -> dict:
-        """The package's compile table with every dependency's public compile flags merged
-        in (transitive, plan packages only, binary ones skipped; a dependency's flags first).
-
-        Each dependency's flags come from the `.cps` its configure wrote; the plan's order
-        is dependency-first, so walking `node.deps` depth-first keeps the merge topological.
-        """
-        merged: dict[str, list[str]] = {}
-        for dep in self._deps_closure(name, node):
-            path = self._cps_path(dep, self.plan.packages[dep])
-            try:
-                document = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as error:
-                raise GnbError(
-                    f"package {name!r} depends on {dep!r}, whose {path} cannot be read "
-                    f"({error}); run `gnb config` again"
-                ) from error
-            flags = cps.compile_flags_of_document(
-                document, f"package {name!r}: dependency {dep!r}"
-            )
-            merged["cflags"] = [
-                *(item for item in flags if item not in merged.get("cflags", [])),
-                *merged.get("cflags", []),
-            ]
-        for key, values in node.configs.items():
-            merged.setdefault(key, [])
-            merged[key] = [*merged[key], *[
-                item for item in values if item not in merged[key]
-            ]]
-        return merged
-
-    def _deps_closure(self, name: str, node: PackageNode) -> list[str]:
-        """The package's dependencies, direct ones first, each name once; binary packages
-        have no interface to merge."""
-        order: list[str] = []
-        seen: set[str] = set()
-
-        def visit(package: str) -> None:
-            if package in seen:
-                return
-            seen.add(package)
-            target = self.plan.packages[package]
-            for dep in target.deps:
-                visit(dep)
-            if package != name and target.kind != "binary":
-                order.append(package)
-
-        for dep in node.deps:
-            visit(dep)
-        return order
-
     def _register(self, name: str, node: PackageNode, backend: BuildBackend) -> bool:
         """Write the package's `BUILD.gn` if it changed; True when it did."""
         path = backend.package_dir(name) / "BUILD.gn"
@@ -203,6 +151,18 @@ class OutputDir:
             backend.package_dir(name), f"package {name!r}",
         )
 
+
+    def _write_pkg_config(self, name: str, node: PackageNode) -> None:
+        """The pkg-config view of the package's `.cps`, for the build systems that find
+        their dependencies through pkg-config; a package with nothing to link and nothing
+        to compile with (a prebuilt SDK of header-only groups) still gets one, as its
+        consumers may `dependency()` it."""
+        interface = cps.read_cps(self._cps_path(name, node), f"package {name!r}")
+        cps.write_pkg_config(
+            interface, self.backend(name, node).package_dir(name), name, node.version,
+            requires=[dep for dep in node.deps if self.plan.packages[dep].kind != "binary"],
+        )
+
     def write_package_info(self) -> None:
         """Write every package's `info.gni`; it depends on the plan alone, so it is written
         as soon as the plan is — a `gnb config --skip`, or a package that fails to
@@ -217,9 +177,8 @@ class OutputDir:
 
     @_uses_tools
     def configure(self) -> None:
-        """Configure every package with its dependencies' flags merged in, register it with
-        GN and write its `.cps`; the project itself is the last package, its `gn gen` like
-        any GN package's.
+        """Configure every package with its own flags, register it with GN and write its
+        `.cps`; the project itself is the last package, its `gn gen` like any GN package's.
 
         Both things GN reads about the plan were written with it, before the sources are
         fetched — a package's own `gn gen` imports `BUILDCONFIG.gn` and so needs the
@@ -230,13 +189,13 @@ class OutputDir:
         utils.ensure_ignored_dir(self.gn.outdir)
         for name, node, backend in self.packages():
             with log.progress(f"configuring {name} ({backend.name})"):
-                configs = self._compile_configs(name, node)
                 dropped = sorted(set(self.previous_options.get(name, {})) - set(node.options))
-                backend.configure(name, node, configs, dropped=dropped)
+                backend.configure(name, node, dropped=dropped)
                 if node.is_project:
                     continue
                 if backend.name in CPS_IN_PYTHON:
                     self._write_cps(name, node, backend)
+                self._write_pkg_config(name, node)
                 self._register(name, node, backend)
 
     def check_configured(self) -> None:

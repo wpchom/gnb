@@ -136,6 +136,7 @@ libs = ["mylib"]               # `default` 暴露的库目标（CMake 可省）
 - URL 形状决定源码种类：Git URL（`git://`、`ssh://`、`git+...` 或 `.git` 结尾）浅克隆并 detach 到 pin 的版本（tag 或完整 commit ID——绝不接受分支名）；本地目录（裸路径或 `file://`）原地使用；其余是归档，下载并校验 sha256。`url` 里展开 `${version}`。
 - `[versions.default.options]` 声明包的 options 及默认值：bool 与消费者的请求取 `or`（特性最大化）、list 取并集、其余所有请求必须全等——冲突时报错指路 profile 的 `[packages.override.<name>]`。profile 的 `[packages] strict = true` 使未声明的 option 成为错误。
 - `exports` 含 `libs`、`include_dirs`、`defines`、`cflags`、`ldflags`、`frameworks` 与 `system_libs`（binary 包的 `bindirs`）；各后端用自己认识的键、忽略其余。这些是*使用*该包的要求。CMake 自己报告（经注入的导出模块），CMake 配方可以完全不写 `exports`；meson 的从其构建文件的 `declare_dependency()` 字面量读取、表是回退；GN 包与预编译库用 `libs` 报目标名。
+- 包按其构建系统查找任何包的方式查找 gnb 依赖，且只用这种方式——依赖的任何东西都不会被放到包的命令行上：GN 用 `gnb_package("<name>")`，CMake 用 `find_package(<name>)` 及其导入目标，meson 用 `dependency('<name>')`（每个包都得到给 CMake 的 `.cps` 和给 meson 的 `.pc`）。
 - `kind = "binary"` 表示 gnb 不构建该包、只获取。**工具**列 `exports.bindirs`（gnb 运行期间置于 `PATH`）；**工具链**是配方旁带 `toolchain.toml` 的 binary 包，由 profile 的 `toolchain = "@name"` 使用。工具的版本可按**宿主**带 `platform` 表（`[versions."15.3.2".platform."linux-x64"]` 含 `url`/`hash`），工具按平台分发。
 - `kind = "library"` 是预编译库：没有任何构建，所以不写 `entry`。配方旁的 `BUILD.gn` 就是其描述（写入时替换 `${srcdir}`、`${pkgdir}`、`${version}`、`${project_dir}`）：它的 `default` 组声明包导出什么，config 里的 `libs`、`include_dirs`、`defines` 声明使用它需要什么。按目标区分时放进 `platform` 表，为每个 `<os>-<cpu>`（按 profile 的**目标**，本机构建时按本机）选 `url`/`hash`：
 
@@ -254,6 +255,7 @@ sysroot = "arm-none-eabi"   # 可选
 - gnb 不保留向后兼容：旧输入（`gnb.toml` 形态、`build.json`）停止工作，报错说明该写什么；没有任何翻译。
 - 工具链周边的工具（产出 bin/hex/反汇编的 objcopy、objdump）尚无工具链无关的命名方式；需要它们的 `BUILD.gn` 只能自己拼写工具。
 - meson 的接口从其构建文件里拼写出的 `declare_dependency()` 字面量读取；用 meson 语言计算出的依赖（循环、`if`、`run_command` 的变量）回退到配方的 `exports` 表。
+- 源码归档按下载到的原样使用：配方不能打补丁；归档只有一个 `url`（没有镜像回退列表）。
 - axel 跨运行续传、真实网络协议上的 Git，不在离线测试套件覆盖内。
 
 ## 许可
