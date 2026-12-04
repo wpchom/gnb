@@ -40,6 +40,7 @@ overlaid on it field by field (selected by the solver or `inputs.select_version`
     version = "..."                   # spec: "", "9.6.0", "^9.6", ...
     options = {KEY = "value", ...}    # package options; ${project_dir} expands later
     configs = {defines = ["FEATURE"]} # package compile flags
+    platform = "linux"              # only for some targets: <os> or <os>-<cpu>, or a list of them
 
     [versions.default.configs]         # the package's own compile flags
     cflags = ["-O2"]
@@ -124,12 +125,17 @@ def _load_dependencies(path: Path, where: str, value) -> dict[str, Dependency]:
     for name, table in value.items():
         validate.package_name(path, name)
         dep_where = f"[{where}.{name}]"
-        validate.table_fields(path, dep_where, table, {"version", "options", "configs"})
+        # `platform` filters a dependency by target; an override is found by name, so it has none
+        allowed = {"version", "options", "configs"} | (
+            set() if where == "packages.override" else {"platform"}
+        )
+        validate.table_fields(path, dep_where, table, allowed)
         deps[name] = Dependency(
             name=name,
             version=str(table.get("version", "")),
             options=validate.options(path, f"{dep_where}.options", table.get("options", {})),
             configs=validate.configs(path, f"{dep_where}.configs", table.get("configs", {})),
+            platforms=validate.dependency_platforms(path, dep_where, table.get("platform")),
         )
     return deps
 

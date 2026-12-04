@@ -115,6 +115,7 @@ entry = "BUILD.gn"             # optional; the root BUILD.gn when omitted
 version = "^1.2"               # semver constraint; "" = newest stable
 options = { MYLIB_LEVEL = 2 }  # package options; ${project_dir} expands
 configs = { defines = ["FEATURE"] }
+platform = "linux"            # only for some targets: <os> (every cpu of it), <os>-<cpu>, or a list
 
 [versions.default.configs]     # project-only compile flags
 cflags = ["-O2"]

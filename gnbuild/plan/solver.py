@@ -239,7 +239,7 @@ class Solver:
             exports={},
             configs=deepcopy(self.project_configs),
             options=deepcopy(self.project_options),
-            deps=sorted(self.project.deps),
+            deps=sorted(name for name, dep in self.project.deps.items() if dep.applies_to(self.profile.target.key())),
             scripts=[],
             license=self.project.license,
         )
@@ -260,9 +260,11 @@ class Solver:
     def _roots(self) -> list[tuple[str, Dependency, str]]:
         """What the build asks for: the project's dependencies, and the package whose
         toolchain the profile uses."""
+        wanted = self.profile.target.key()
         roots = [
             (name, dep, f"project {self.root / tomlparse.GNB_TOML} [versions.default.deps.{name}]")
             for name, dep in sorted(self.project.deps.items())
+            if dep.applies_to(wanted)
         ]
         if self.profile.toolchain_package:
             name = self.profile.toolchain_package
@@ -298,6 +300,7 @@ class Solver:
             children = {
                 child: (child, request, f"{prefix}{child}]", name)
                 for child, request in sorted((selected.deps or {}).items())
+                if request.applies_to(self.profile.target.key())
             }
             cached = self._children_cache[name] = (selected, children)
         return cached[1]

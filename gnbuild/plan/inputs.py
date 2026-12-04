@@ -20,7 +20,16 @@ class Dependency:
     version: str  # spec: "", "9.6.0", "^9.6", ...
     options: dict = field(default_factory=dict)  # gn or cmake -D options
     configs: dict = field(default_factory=dict)  # package compile flags
+    # the targets the dependency is for (`<os>` or `<os>-<cpu>`): none, every one
+    platforms: tuple[str, ...] = ()
 
+    def applies_to(self, target_key: str | None) -> bool:
+        """Whether the dependency is for what the profile builds for (`<os>-<cpu>`;
+        None when the host is not recognised)."""
+        return not self.platforms or target_key in self.platforms or any(
+            target_key is not None and target_key.startswith(f"{os_name}-")
+            for os_name in self.platforms if "-" not in os_name
+        )
 
 @dataclass(frozen=True)
 class Project:

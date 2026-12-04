@@ -1,7 +1,10 @@
+from pathlib import Path
+
 import pytest
 
 from gnbuild import GnbError
 from gnbuild.plan import Plan
+from gnbuild.plan import target
 from gnbuild.plan.solver import _dependency_order
 
 from .conftest import write_project, write_recipe
@@ -202,6 +205,86 @@ def test_verbose_logs_the_selection_and_rejected_candidates(world, capsys):
         assert line in err
     # who asked for what: the project and package a both ask for c
     assert "'^1' (from project" in err and "[deps.c]" in err and "package a@1.0.0" in err
+
+
+
+
+def test_a_dependency_for_other_targets_stays_out_of_the_plan(world):
+    """A dependency entry's `platform` names the targets it is for: `<os>` (every cpu of
+    it), `<os>-<cpu>`, or a list of them. What is not for the profile's target is not
+    asked for, so it is not in the plan."""
+    for name in ("anywhere", "onlylinux", "onlyarm", "either", "transitive"):
+        world.recipe(name, {"1.0.0": ""})
+    # a package's own dependency entries are filtered the same way
+    world.recipe("carrier", {"1.0.0": {"deps": {
+        "transitive": ("", 'platform = "none"\n'),
+    }}})
+    world.project(
+        '[deps.anywhere]\n[deps.carrier]\n[deps.onlylinux]\nplatform = "linux"\n'
+        '[deps.onlyarm]\nplatform = "none-arm"\n[deps.either]\nplatform = ["win", "none-arm"]\n'
+    )
+    world.profile('[platform]\nos = "none"\ncpu = "arm"\n')
+    plan = world.plan()
+    assert [name for name in plan.order if name != plan.project.name] == [
+        "anywhere", "transitive", "carrier", "either", "onlyarm",
+    ]
+    assert plan.packages[plan.project.name].deps == [
+        "anywhere", "carrier", "either", "onlyarm",
+    ]
+    assert plan.packages["carrier"].deps == ["transitive"]
+
+    world.profile("")  # a native build: the target is this host
+    native = [name for name in world.plan().order if name != "app"]
+    host_os = (target.host_key() or "-").partition("-")[0]
+    assert "anywhere" in native and "carrier" in native
+    assert ("onlylinux" in native) == (host_os == "linux")
+    assert ("onlyarm" in native) == (host_os == "none")
+    assert ("either" in native) == (host_os in ("win", "none"))
+    assert ("transitive" in native) == (host_os == "none")
+
+
+@pytest.mark.parametrize(
+    "value, message",
+    [
+        ('platform = "x64"\n', "is not <os> or <os>-<cpu>"),
+        ('platform = "linux-sparc"\n', "is not <os> or <os>-<cpu>"),
+        ('platform = ["linux", "riscv"]\n', "is not <os> or <os>-<cpu>"),
+        ("platform = []\n", "must be a string or a list of strings"),
+        ("platform = 7\n", "must be a string or a list of strings"),
+        ("platform = true\n", "must be a string or a list of strings"),
+    ],
+)
+def test_a_dependency_platform_is_checked(world, value, message):
+    world.recipe("a", {"1.0.0": ""})
+    world.project(f"[deps.a]\n{value}")
+    with pytest.raises(GnbError, match=message):
+        world.plan()
+
+
+def test_an_override_takes_no_platform(world):
+    """A profile's [packages.override.<name>] is found by name: a `platform` there would
+    be read and never used, so it is refused."""
+    world.recipe("a", {"1.0.0": ""})
+    world.project("[deps.a]\n")
+    world.profile('[packages.override.a]\nplatform = "linux"\n')
+    with pytest.raises(GnbError, match="unknown field.*platform"):
+        world.plan()
+
+
+def test_the_plan_a_dependency_with_a_platform_makes_survives_a_reload(world):
+    world.recipe("b", {"1.0.0": ""})
+    world.recipe("c", {"1.0.0": ""})
+    world.recipe("a", {"1.0.0": {"deps": {
+        "b": ("", 'platform = "win"\n'),
+        "c": ("", 'platform = "none"\n'),
+    }}})
+    world.project("[deps.a]\n")
+    world.profile('[platform]\nos = "none"\ncpu = "arm"\n')
+    out = Path(world.plan().project.builddir)
+    plan = world.plan()
+    plan.write()
+    reloaded = Plan.load(out)
+    assert reloaded.packages["a"].deps == ["c"] and "b" not in reloaded.packages
 
 
 def test_a_dependency_order_has_no_depth_limit():

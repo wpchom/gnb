@@ -123,6 +123,28 @@ def configs(path: Path | str, where: str, value: object) -> dict:
     return value
 
 
+def dependency_platforms(path: Path | str, where: str, value: object) -> tuple[str, ...]:
+    """A dependency entry's `platform`: one `<os>` (every cpu of it) or `<os>-<cpu>`, or a
+    list of them; the dependency is for those targets only (the profile's, this host
+    when it builds natively)."""
+    if value is None:
+        return ()
+    items = (value,) if isinstance(value, str) else value
+    if not isinstance(items, (list, tuple)) or not items or not all(
+        isinstance(item, str) for item in items
+    ):
+        raise GnbError(f"{path}: {where} platform must be a string or a list of strings")
+    for item in items:
+        os_name, _, cpu = item.partition("-")
+        if os_name not in platform_target.OSES or (cpu and cpu not in platform_target.CPUS):
+            raise GnbError(
+                f"{path}: {where} platform {item!r} is not <os> or <os>-<cpu>; os is one of "
+                f"{', '.join(platform_target.OSES)} and cpu one of "
+                f"{', '.join(platform_target.CPUS)}"
+            )
+    return tuple(items)
+
+
 def platform(path: Path, table: dict) -> platform_target.Target:
     """The [platform] table as a `Target`, all "" for a native build.
 
