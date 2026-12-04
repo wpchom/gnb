@@ -17,7 +17,7 @@ gnb 是一个基于 GN 与 Ninja 的包构建工具：把包的版本解析成�
 
 ```text
 gnb config OUTDIR [-b DIR] [-p FILE] [--configs KEY=TOML] [--options KEY=TOML]
-               [-g] [-x PROXY] [-j N] [--skip] [-v]   # 别名: f
+               [-x PROXY] [-j N] [--skip] [-v]   # 别名: f
 gnb build OUTDIR [-j N] [-c] [-v]                        # 别名: b
 gnb clean OUTDIR [-v]                                    # 别名: c
 gnb package list|fetch|clean|remove ...               # 别名: p
@@ -25,10 +25,10 @@ gnb package list|fetch|clean|remove ...               # 别名: p
 
 所有命令支持 `--help`；顶层入口支持 `--version`。
 
-- `gnb config OUTDIR` 制定计划、把每个包的源码取进缓存（依赖优先；`-x` 指定代理，缺省 `$GNB_URL_PROXY`；`-j N` 每个下载的连接数，缺省 8）、配置每个包并运行 `gn gen`。`-b DIR` 工程目录（缺省当前目录），`-p FILE` profile。`--skip` 不取源码（源码必须已在缓存）。
+- `gnb config OUTDIR` 制定计划、把每个包的源码取进缓存（依赖优先；`-x` 指定代理，缺省 `$GNB_URL_PROXY`；`-j N` 每个下载的连接数，缺省 8）、配置每个包并运行 `gn gen`。`-b DIR` 工程目录（缺省当前目录），`-p FILE` profile。`--skip` 不取源码（源码必须已在缓存）。包缓存由工程 `gnb.toml` 的 `cache` 指定，是相对该文件的路径；不写则为 `~/.gnb`。缓存缺少的条目先到 `~/.gnb` 查找，命中则就地使用、不再下载。
 - `gnb build OUTDIR` 构建。`-j N` 并行数；`-c` 按记录的参数重新计划并先重新配置；不带 `-c` 时输入自 `config` 起不得变化。
 - `gnb clean OUTDIR` 删除构建产物，保留配置。
-- `gnb package ...` 管理包缓存；子命令都带 `-g` 用 `~/.gnb`（缺省 `./.gnb`）。`fetch NAME [VERSION] --repos DIR_OR_URL ...` 的配方仓库只来自 `--repos`，不读工程文件。`clean`/`remove` 需要精确版本或 `--all`，绝不接受约束：`clean` 删解压源码保留下载，`remove` 删下载保留源码。
+- `gnb package ...` 管理当前目录 `gnb.toml` 所指定的包缓存（`cache`；不写则为 `~/.gnb`）；`list`、`clean`、`remove` 只作用于这一份。`fetch NAME [VERSION] --repos DIR_OR_URL ...` 的配方仓库只来自 `--repos`，并且和构建一样复用 `~/.gnb` 里已有的内容。`clean`/`remove` 需要精确版本或 `--all`，绝不接受约束：`clean` 删解压源码保留下载，`remove` 删下载保留源码。
 
 下载从不重试：失败立即报错。可续传工具的部分文件保留，再次运行命令即续传；只对停滞超时、绝不限制总时长（走各工具自己的空闲超时：curl `--speed-limit/--speed-time`、aria2c `--lowest-speed-limit`、wget `--read-timeout`），慢链路上的大包仍能完成。`GNB_DOWNLOADER=<name>` 强制指定下载器（axel 只能这样用：它开传后无限重试，不会被自动选中）。
 
@@ -97,6 +97,7 @@ sysroot——目标的库与 pkg-config 文件的搜索处——属于工具链�
 name = "demo"                  # 必填；包名字（小写字母、数字、_ . -）
 version = ""                   # 工程唯一的版本
 repos = ["packages/"]          # 配方仓库，按序搜索
+cache = ".gnb"                  # 包缓存：相对本文件的路径；省略则为 ~/.gnb
 description = "..."            # 可选，仅记录
 license = "MIT"                # 可选，仅记录
 
@@ -229,7 +230,7 @@ sysroot = "arm-none-eabi"   # 可选
   packages/<name>/cps/              # 该包的 CPS 文件（其接口）
   packages/<name>/gen/              # 该包 GN action 的 depfile
 
-./.gnb/  (或 -g 的 ~/.gnb)          # 包缓存，config 时固定
+~/.gnb/ （或 `cache` 指定的目录）   # 包缓存，config 时固定
   downloads/<pkg>/<version>/<sha256>.<ext>   # 下载的归档（下载中为 .part）
   packages/<pkg>/<version>/         # 解压或检出的源码
   repos/<sha256(url)>/              # 克隆的远端配方仓库

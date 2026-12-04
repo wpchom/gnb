@@ -1,9 +1,10 @@
 import json
 import os
-
+from pathlib import Path
 import pytest
 
 from gnbuild import GnbError
+from gnbuild.package.cache import Cache
 from gnbuild.plan import Plan
 from gnbuild.plan.toolchain import Toolchain
 
@@ -45,12 +46,16 @@ def test_override_values_are_validated(app, tmp_path):
         Plan.create(app, tmp_path / "out", configs={"cflags": "-g"})
 
 
-def test_default_cache_is_dot_gnb_of_the_working_directory(app, tmp_path, monkeypatch):
+def test_the_cache_is_the_global_one_unless_gnb_toml_names_a_directory(app, tmp_path, monkeypatch):
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     monkeypatch.chdir(elsewhere)
-    plan = Plan.create(app, tmp_path / "out")
-    assert plan.cache == str(elsewhere.resolve() / ".gnb")
+    assert Plan.create(app, tmp_path / "out").cache == str(Path.home() / ".gnb")  # not cwd's
+    path = app / "gnb.toml"
+    path.write_text(path.read_text().replace("name = ", 'cache = ".gnb"\nname = ', 1))
+    assert Plan.create(app, tmp_path / "out").cache == str(app.resolve() / ".gnb")  # the project's
+    path.write_text(path.read_text().replace('cache = ".gnb"', 'cache = "../shared-cache"'))
+    assert Plan.create(app, tmp_path / "out").cache == str(tmp_path / "shared-cache")  # a path
 
 
 def test_missing_project_directory_and_file_as_output(tmp_path):

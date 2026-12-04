@@ -74,7 +74,7 @@ class TestEntryPoint:
 
     def test_a_reader_closing_stdout_is_not_a_traceback(self, work):
         for name in ("alpha", "beta", "gamma"):
-            (work / ".gnb" / "packages" / name / "1.0.0").mkdir(parents=True)
+            (Path.home() / ".gnb" / "packages" / name / "1.0.0").mkdir(parents=True)
         process = subprocess.Popen(
             [sys.executable, "-B", str(ROOT / "gnb"), "package", "list"],
             cwd=work, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -117,16 +117,17 @@ def project(work, server):
 
 
 class TestConfig:
-    def test_plans_then_fetches_into_the_working_directory_cache(self, capsys, work, project):
+    def test_plans_then_fetches_into_the_global_cache_by_default(self, capsys, work, project):
         code, out, err = gnb(capsys, "config", "out", "-b", str(project))
         assert code == 0
         assert out.startswith("[plan] ") and "packages=3" in out
         assert "fetching lib 1.0.0 (archive) ✓" in err
         plan = Plan.load(work / "out")
-        assert plan.cache == str(work / ".gnb")
+        assert plan.cache == str(Path.home() / ".gnb")
         assert (Path(plan.packages["lib"].root) / "CMakeLists.txt").is_file()
         local = project / "packages" / "l" / "loc" / "src"
         assert plan.packages["loc"].root == str(local.resolve())
+        assert not (work / ".gnb").exists()
 
     def test_skip_makes_only_the_plan(self, capsys, work, project, server):
         code, out, _ = gnb(capsys, "config", "out", "-b", str(project), "--skip")
@@ -152,11 +153,39 @@ class TestConfig:
         with pytest.raises(SystemExit):
             gnbuild.main(["config", "out", "-b", str(project), "-s"])
 
-    def test_global_cache(self, capsys, work, project):
-        code, _, _ = gnb(capsys, "config", "out", "-b", str(project), "-g")
-        assert code == 0
-        assert Plan.load(work / "out").cache == str(Path.home() / ".gnb")
-        assert not (work / ".gnb").exists()
+    @pytest.mark.parametrize("setting, expected", [(".gnb", "project"), ("../shared", "shared"), (None, "home")])
+    def test_the_cache_is_the_path_gnb_toml_names_relative_to_itself(
+        self, capsys, work, project, setting, expected
+    ):
+        path = project / "gnb.toml"
+        if setting is not None:  # a top-level key, before the first table
+            path.write_text(path.read_text().replace("name = ", f'cache = "{setting}"\nname = ', 1))
+        assert gnb(capsys, "config", "out", "-b", str(project))[0] == 0
+        chosen = {"home": Path.home() / ".gnb", "project": project / ".gnb", "shared": work / "shared"}
+        assert Plan.load(work / "out").cache == str(chosen[expected].resolve())
+        assert (chosen[expected] / "packages" / "lib" / "1.0.0").is_dir()
+        others = [root for key, root in chosen.items() if key != expected]
+        assert not any(root.exists() for root in others)
+
+    def test_a_cache_that_is_not_a_path_is_rejected(self, capsys, work, project):
+        path = project / "gnb.toml"
+        path.write_text(path.read_text().replace("name = ", "cache = 3\nname = ", 1))
+        code, _, err = gnb(capsys, "config", "out", "-b", str(project))
+        assert code == 2 and "cache must be a path" in err
+
+    def test_a_source_cached_globally_is_not_downloaded_again_for_a_project_cache(
+        self, capsys, work, project
+    ):
+        path = project / "gnb.toml"
+        assert gnb(capsys, "config", "out", "-b", str(project))[0] == 0  # into ~/.gnb
+        cached = Path.home() / ".gnb" / "packages" / "lib" / "1.0.0"
+        assert cached.is_dir()
+        path.write_text(path.read_text().replace("name = ", 'cache = ".gnb"\nname = ', 1))
+        assert gnb(capsys, "config", "out", "-b", str(project))[0] == 0  # the project cache now
+        plan = Plan.load(work / "out")
+        assert plan.cache == str(project.resolve() / ".gnb")
+        assert plan.packages["lib"].root == str(cached)  # used in place, not downloaded
+        assert not (project / ".gnb" / "packages").exists()
 
     def test_fetch_failure_keeps_the_written_plan_and_retry_continues(
         self, capsys, work, project, server
@@ -175,7 +204,7 @@ class TestConfig:
 
     def test_verbose_shows_download_details_and_plain_runs_do_not(self, capsys, work, project):
         _, _, quiet = gnb(capsys, "config", "out", "-b", str(project))
-        shutil.rmtree(work / ".gnb")  # fetch again so that the details are printed again
+        shutil.rmtree(Path.home() / ".gnb")  # fetch again so that the details are printed again
         _, _, loud = gnb(capsys, "config", "out", "-b", str(project), "-v")
         assert "downloader" not in quiet and "  archive " not in quiet
         assert "  downloader " in loud and "  extracting " in loud
@@ -304,13 +333,13 @@ def cached(capsys, work, project):
     """lib 1.0.0 fetched through `package fetch` (archive + download kept)."""
     code, out, _ = gnb(capsys, "package", "fetch", "lib", "--repos", str(project / "packages"))
     assert code == 0
-    return work / ".gnb"
+    return Path.home() / ".gnb"
 
 
 class TestPackage:
     def test_fetch_prints_the_source_directory(self, capsys, work, project):
         code, out, _ = gnb(capsys, "p", "fetch", "lib", "^1", "--repos", str(project / "packages"))
-        source = work / ".gnb" / "packages" / "lib" / "1.0.0"
+        source = Path.home() / ".gnb" / "packages" / "lib" / "1.0.0"
         assert code == 0 and out.strip() == f"lib 1.0.0 -> {source}"
 
     def test_fetch_proxy_applies_to_the_repository_too(self, capsys, work, server):
@@ -345,12 +374,12 @@ class TestPackage:
             assert code == 2 and "not both" in err
         assert (cached / "packages" / "lib" / "1.0.0").is_dir()
 
-    def test_clean_keeps_downloads_and_remove_keeps_sources(self, capsys, cached):
+    def test_clean_keeps_downloads_and_remove_keeps_sources(self, capsys, cached, project):
         code, out, _ = gnb(capsys, "p", "clean", "lib", "1.0.0")
         assert code == 0 and "cleaned lib" in out
         assert not (cached / "packages" / "lib").exists()  # last version: empty parent gone
         assert any((cached / "downloads" / "lib" / "1.0.0").iterdir())
-        gnb(capsys, "p", "fetch", "lib", "--repos", str(cached.parent / "app" / "packages"))
+        gnb(capsys, "p", "fetch", "lib", "--repos", str(project / "packages"))
         code, out, _ = gnb(capsys, "p", "remove", "lib", "--all")
         assert code == 0 and "removed lib: 1 version(s)" in out
         assert not (cached / "downloads" / "lib").exists()
@@ -391,11 +420,15 @@ class TestPackage:
         assert code == 2 and "not found" in err
         assert gnb(capsys, "p", "clean", "gp", "--all")[0] == 0
 
-    def test_global_flag_selects_the_home_cache(self, capsys, work, project):
-        assert gnb(capsys, "p", "fetch", "lib", "-g", "--repos", str(project / "packages"))[0] == 0
-        assert (Path.home() / ".gnb" / "packages" / "lib" / "1.0.0").is_dir()
-        assert "lib 1.0.0" in gnb(capsys, "p", "list", "-g")[1]
-        assert "no packages" in gnb(capsys, "p", "list")[1]
+    def test_a_package_command_acts_on_the_cache_the_project_names(self, capsys, work, project, monkeypatch):
+        path, repos = project / "gnb.toml", str(project / "packages")
+        path.write_text(path.read_text().replace("name = ", 'cache = ".gnb"\nname = ', 1))
+        monkeypatch.chdir(project)  # `package` follows the gnb.toml of the directory it runs in
+        assert gnb(capsys, "p", "fetch", "lib", "--repos", repos)[0] == 0
+        assert (project / ".gnb" / "packages" / "lib" / "1.0.0").is_dir()  # as its gnb.toml says
+        assert not (Path.home() / ".gnb").exists()
+        assert gnb(capsys, "p", "clean", "lib", "--all")[0] == 0  # one cache only
+        assert not (project / ".gnb" / "packages" / "lib").exists()
 
 
 @pytest.mark.parametrize(
@@ -410,6 +443,6 @@ def test_verbose_download_noise_stays_off_stdout(work, project, tool):
         capture_output=True, text=True, env={**os.environ, "GNB_DOWNLOADER": tool},
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout == f"lib 1.0.0 -> {work / '.gnb' / 'packages' / 'lib' / '1.0.0'}\n"
+    assert result.stdout == f"lib 1.0.0 -> {Path.home() / '.gnb' / 'packages' / 'lib' / '1.0.0'}\n"
     assert f"downloader {tool}" in result.stderr
     assert "fetching lib 1.0.0 (archive) ✓" in result.stderr

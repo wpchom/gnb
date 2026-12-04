@@ -17,7 +17,7 @@ A missing tool produces `gnb: error: <tool> not found on PATH; ...` and exit cod
 
 ```text
 gnb config OUTDIR [-b DIR] [-p FILE] [--configs KEY=TOML] [--options KEY=TOML]
-               [-g] [-x PROXY] [-j N] [--skip] [-v]   # alias: f
+               [-x PROXY] [-j N] [--skip] [-v]   # alias: f
 gnb build OUTDIR [-j N] [-c] [-v]                        # alias: b
 gnb clean OUTDIR [-v]                                    # alias: c
 gnb package list|fetch|clean|remove ...               # alias: p
@@ -25,10 +25,10 @@ gnb package list|fetch|clean|remove ...               # alias: p
 
 All commands support `--help`; the top-level entry supports `--version`.
 
-- `gnb config OUTDIR` plans, fetches every package source into the cache (dependencies first; `-x` names a proxy, default `$GNB_URL_PROXY`; `-j N` connections per download, default 8), configures each package and runs `gn gen`. `-b DIR` is the project directory (default: the current one), `-p FILE` the profile. `--skip` fetches nothing (sources must already be cached).
+- `gnb config OUTDIR` plans, fetches every package source into the cache (dependencies first; `-x` names a proxy, default `$GNB_URL_PROXY`; `-j N` connections per download, default 8), configures each package and runs `gn gen`. `-b DIR` is the project directory (default: the current one), `-p FILE` the profile. `--skip` fetches nothing (sources must already be cached). The package cache is what the project's `gnb.toml` names with `cache`, a path relative to that file; `~/.gnb` when it says nothing. An entry the cache lacks is looked up in `~/.gnb` before anything is downloaded, and used in place.
 - `gnb build OUTDIR` builds. `-j N` jobs; `-c` plans again from the recorded arguments and reconfigures first; without `-c` the inputs must be unchanged since `config`.
 - `gnb clean OUTDIR` removes build products, keeping the configuration.
-- `gnb package ...` manages the package cache; all subcommands take `-g` for `~/.gnb` (default `./.gnb`). `fetch NAME [VERSION] --repos DIR_OR_URL ...` takes the recipe repositories only from `--repos` and reads no project file. `clean`/`remove` need an exact version or `--all`, never a constraint: `clean` deletes extracted sources and keeps downloads, `remove` deletes downloads and keeps sources.
+- `gnb package ...` manages the package cache named by the `gnb.toml` in the current directory (`cache`; `~/.gnb` when it says nothing); `list`, `clean` and `remove` act on that one cache only. `fetch NAME [VERSION] --repos DIR_OR_URL ...` takes the recipe repositories only from `--repos`, and, like a build, uses what `~/.gnb` already holds. `clean`/`remove` need an exact version or `--all`, never a constraint: `clean` deletes extracted sources and keeps downloads, `remove` deletes downloads and keeps sources.
 
 Downloads are never retried: a failed download is an error at once. Partial files of resumable tools are kept, so running the command again continues them; time out on stalls, never on total time. Downloads stall-check through each tool's own idle timeout (`curl --speed-limit/--speed-time`, aria2c `--lowest-speed-limit`, wget `--read-timeout`), so a large package on a slow link still finishes. `GNB_DOWNLOADER=<name>` forces one downloader (axel only this way: it retries forever once a transfer has started, so it is never chosen automatically).
 
@@ -105,6 +105,7 @@ A project's `gnb.toml`:
 name = "demo"                  # required; a package name (lowercase letters, digits, _ . -)
 version = ""                   # the one version a project has
 repos = ["packages/"]          # recipe repositories, searched in order
+cache = ".gnb"                  # package cache: a path relative to this file; ~/.gnb when omitted
 description = "..."            # optional, recorded
 license = "MIT"                # optional, recorded
 
@@ -236,7 +237,7 @@ Only GN needs the `style`: `gnbuild/backends/gn/templates/styles/<style>.gni` kn
   packages/<name>/cps/              # the package's CPS files (its interface)
   packages/<name>/gen/              # the depfile of that package's GN action
 
-./.gnb/  (or ~/.gnb with -g)        # the package cache, fixed at config time
+~/.gnb/  (or the directory `cache` names)   # the package cache, fixed at config time
   downloads/<pkg>/<version>/<sha256>.<ext>   # downloaded archives (.part while downloading)
   packages/<pkg>/<version>/         # extracted or checked-out source
   repos/<sha256(url)>/              # cloned remote recipe repositories

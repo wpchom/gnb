@@ -6,8 +6,7 @@ from pathlib import Path
 
 from .. import GnbError, log
 from ..backends.project import OutputDir
-from ..package.cache import Cache
-from ..plan import Plan
+from ..plan import Plan, tomlparse
 from . import Command, add_download_args, read_download_settings
 
 
@@ -63,17 +62,14 @@ class ConfigCommand(Command):
             help="project-only option override",
         )
         parser.add_argument(
-            "-g", "--global", dest="global_cache", action="store_true",
-            help="use the global package cache ~/.gnb instead of ./.gnb",
-        )
-        parser.add_argument(
             "--skip", action="store_true",
             help="only make the plan: skip fetching package sources and configuring the build",
         )
         add_download_args(parser)
 
     def run(self, args: argparse.Namespace) -> None:
-        settings, cache = read_download_settings(args), Cache.default_root(args.global_cache)
+        settings = read_download_settings(args)
+        cache = tomlparse.load_project(args.projectdir).cache_root()
         plan = Plan.create(
             args.projectdir, args.outdir, args.profile,
             configs=dict(args.configs), options=dict(args.options), cache=cache,
@@ -89,7 +85,9 @@ class ConfigCommand(Command):
         output.write_package_info()
         log.result(f"[plan] {path} profile={plan.profile.name} packages={len(plan.packages)}")
         if not args.skip:
-            plan.fetch_sources()
+            if plan.fetch_sources():  # a source was found in the other cache: the plan and
+                plan.write()  # what GN reads record where
+                output.write_package_info()
             output.configure()
         if args.verbose:
             _describe(plan)
@@ -102,3 +100,5 @@ def _previous_options(outdir: str) -> dict[str, dict] | None:
     except GnbError:
         return None
     return {name: node.options for name, node in plan.packages.items() if not node.is_project}
+
+

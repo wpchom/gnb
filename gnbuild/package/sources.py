@@ -89,12 +89,6 @@ def fetch(
     sha256 of an archive, or the tag/commit of a Git source.
     """
     where = f"{name} {version}"
-    target = cache.package_dir(name, version)
-    local = local_dir(url, base, target, name)
-    if local != target:
-        return local
-    if version in ("", ".", "..") or "\0" in version:
-        raise GnbError(f"{where}: invalid cache-managed version {version!r}")
     kind = kind_of(url)
     if kind == "git" and not digest:
         raise GnbError(f"{where}: git rev must be a non-empty tag or full commit ID")
@@ -102,26 +96,38 @@ def fetch(
         raise GnbError(f"{where}: sha256 must be 64 hexadecimal digits, got {digest!r}")
     digest = digest.lower() if kind == "archive" else digest
     fields = {"url": url, "hash": digest, "version": version}
-    if _complete(target, fields, where):
+    # the primary cache's entry when it holds the source, else the fallback's (used in
+    # place, never written to); a new entry always lands in the primary
+    target = cache.package_dir(name, version)
+    local = local_dir(url, base, target, name)
+    if local != target:
+        return local
+    if version in ("", ".", "..") or "\0" in version:
+        raise GnbError(f"{where}: invalid cache-managed version {version!r}")
+    if not _complete(target, fields, where):
+        if cache.fallback is not None and _complete(
+            cache.fallback.package_dir(name, version), fields, where
+        ):
+            return cache.fallback.package_dir(name, version)
+        if os.path.lexists(target):
+            log.warn(f"{where}: incomplete cache entry {target}, fetching it again")
+        cache.ensure()
+        try:
+            with log.progress(f"fetching {where} ({kind})"):
+                _install(kind, name, version, url, digest, fields, cache, target, settings)
+        except (GnbError, OSError, KeyboardInterrupt) as e:
+            # leave no empty package/download directories behind a failed or interrupted fetch
+            downloads = cache.download_root(name)
+            for directory in (target.parent, downloads / target.name, downloads):
+                try:
+                    directory.rmdir()
+                except OSError:
+                    pass
+            if isinstance(e, OSError):
+                raise GnbError(f"{where}: cannot fetch into {target}: {e}") from e
+            raise
+    else:
         log.info(f"cached {where}")
-        return target
-    if os.path.lexists(target):
-        log.warn(f"{where}: incomplete cache entry {target}, fetching it again")
-    cache.ensure()
-    try:
-        with log.progress(f"fetching {where} ({kind})"):
-            _install(kind, name, version, url, digest, fields, cache, target, settings)
-    except (GnbError, OSError, KeyboardInterrupt) as e:
-        # leave no empty package/download directories behind a failed or interrupted fetch
-        downloads = cache.download_root(name)
-        for directory in (target.parent, downloads / target.name, downloads):
-            try:
-                directory.rmdir()
-            except OSError:
-                pass
-        if isinstance(e, OSError):
-            raise GnbError(f"{where}: cannot fetch into {target}: {e}") from e
-        raise
     return target
 
 

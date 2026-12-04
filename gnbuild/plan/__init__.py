@@ -118,14 +118,15 @@ class Plan:
 
     @staticmethod
     def fetch_repos(
-        root: Path, cache: Path | None = None, settings: DownloadSettings = DownloadSettings()
+        root: Path, cache: Path, settings: DownloadSettings = DownloadSettings()
     ) -> list[Path]:
         """The recipe repositories of the project at `root` as local directories, in lookup
         order. This is the step that may fetch remote ones into the cache (on first use);
         `Plan.create` only reads."""
         root = Path(root).resolve()
-        cache = Cache(cache if cache is not None else Cache.default_root())
-        return repos.local_dirs(tomlparse.load_project(root).repos, root, cache, settings)
+        return repos.local_dirs(
+            tomlparse.load_project(root).repos, root, Cache.with_fallback(cache), settings
+        )
 
     @classmethod
     def create(
@@ -160,7 +161,7 @@ class Plan:
         config_file = root / tomlparse.GNB_TOML
         extra_configs = validate.configs(config_file, "config overrides", configs or {})
         extra_options = validate.options(config_file, "option overrides", options or {})
-        cache = Cache(cache if cache is not None else Cache.default_root())
+        cache = Cache.with_fallback(cache if cache is not None else project.cache_root())
         log.debug(f"project {root}, profile {selected.name}, cache {cache.root}")
         if directories is None:
             directories = repos.existing_dirs(project.repos, root)
@@ -205,15 +206,16 @@ class Plan:
 
     def replan(self) -> "Plan":
         """The plan `gnb config` would make now from the arguments recorded in this one (project
-        directory, profile, cache, overrides, download settings): edited inputs are read again.
-        Remote recipe repositories are fetched, as `gnb config` does before `create`. A package
-        keeps its selected version while the constraints allow it: a newer release of a recipe
-        does not move a build that is only cleaned; raising a constraint does."""
-        root, cache = Path(self.project.root), Path(self.cache)
+        directory, profile, overrides, download settings; the cache is read again from the
+        project's gnb.toml, as at `config` time): edited inputs are read again. Remote recipe
+        repositories are fetched, as `gnb config` does before `create`. A package keeps its
+        selected version while the constraints allow it: a newer release of a recipe does not
+        move a build that is only cleaned; raising a constraint does."""
+        root = Path(self.project.root)
         return Plan.create(
             root, Path(self.project.builddir), Path(self.profile.path),
             configs=self.project.config_overrides, options=self.project.option_overrides,
-            cache=cache, directories=Plan.fetch_repos(root, cache, self.download),
+            directories=Plan.fetch_repos(root, tomlparse.load_project(root).cache_root(), self.download),
             settings=self.download,
             previous={
                 name: node.version for name, node in self.packages.items()
@@ -286,10 +288,13 @@ class Plan:
         except (TypeError, ValueError) as error:
             raise GnbError(f"configuration is not JSON-compatible: {error}") from error
 
-    def fetch_sources(self) -> None:
-        """Make every package source available in the cache, dependencies first; the
-        synthesized project node has no url, so nothing fetches it."""
-        cache = Cache(self.cache)
+    def fetch_sources(self) -> bool:
+        """Make every package source available, dependencies first; the synthesized project
+        node has no url, so nothing fetches it. Returns whether a source was found in the
+        fallback cache, at a path other than the one this plan recorded: the plan is
+        corrected in memory then (`write` publishes it)."""
+        cache = Cache.with_fallback(Path(self.cache))
+        moved = False
         for name in self.order:
             node = self.packages[name]
             if not node.url:
@@ -299,7 +304,11 @@ class Plan:
                 self.download,
             )
             if str(path) != node.root:
-                raise GnbError(f"{name}: fetched to {path}, but the plan expects {node.root}")
+                if cache.fallback is None or path != cache.fallback.package_dir(name, node.version):
+                    raise GnbError(f"{name}: fetched to {path}, but the plan expects {node.root}")
+                node.root = str(path)
+                moved = True
+        return moved
 
     def write(self) -> Path:
         """Atomically publish the plan (mode 0600); refuse foreign or corrupt files."""

@@ -1,3 +1,7 @@
+"""Parse gnb.toml (identity keys, version tables) and profiles."""
+
+import tomllib
+from pathlib import Path
 
 import pytest
 
@@ -23,10 +27,10 @@ class TestProject:
         assert (project.name, project.repos, project.deps) == ("", [], {})
 
     def test_full_project(self, tmp_path):
-        toml(tmp_path, '''
-name = "app"
+        toml(tmp_path, '''name = "app"
 version = "1.0"
 repos = ["packages"]
+cache = "build/cache"
 [versions.default.deps.lib]
 version = "^1"
 options = { LEVEL = 2 }
@@ -42,6 +46,15 @@ DEBUG = true
         assert project.deps["lib"].options == {"LEVEL": 2}
         assert project.configs == {"cflags": ["-O2"]}
         assert project.options == {"DEBUG": True}
+        assert project.cache == "build/cache"
+        assert project.cache_root() == tmp_path.resolve() / "build" / "cache"
+        assert tp.load_project(tmp_path / "nowhere").cache_root() == (Path.home() / ".gnb").resolve()
+
+    @pytest.mark.parametrize("value", ["cache = 3\n", "cache = true\n", "cache = ''\n"])
+    def test_cache_must_be_a_non_empty_path(self, tmp_path, value):
+        toml(tmp_path, f'name = "a"\n{value}')
+        with pytest.raises(GnbError, match="cache must be a path"):
+            tp.load_project(tmp_path)
 
     @pytest.mark.parametrize(
         "text, message",

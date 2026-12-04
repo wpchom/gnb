@@ -40,7 +40,9 @@ class BuildCommand(Command):
         old.clean()
         plan.write()
         OutputDir(plan).write_package_info()  # what GN asks about the packages, now
-        plan.fetch_sources()
+        if plan.fetch_sources():  # a source was found in the other cache: the plan and
+            plan.write()  # what GN reads record where
+            OutputDir(plan).write_package_info()
         output = OutputDir(plan, previous)
         output.configure()
         output.build(args.jobs)

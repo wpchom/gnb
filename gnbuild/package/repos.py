@@ -57,6 +57,15 @@ def _read_refs(path: Path) -> dict:
     return refs
 
 
+def _snapshot_of(root: Path) -> bool:
+    """Whether `root` holds a usable snapshot (a recorded head that is a directory)."""
+    try:
+        head = _read_refs(root / "refs.json").get("head")
+        return bool(head) and (root / "snapshots" / head).is_dir()
+    except GnbError:
+        return False
+
+
 def _check_links(root: Path, where: str) -> None:
     if root.is_symlink():
         raise GnbError(f"{where}: unsafe repository snapshot symlink {root}")
@@ -85,7 +94,11 @@ class RemoteRepo(Repo):
 
     def local_dir(self, cache: Cache, settings: DownloadSettings) -> Path:
         url = self.url
+        # the primary cache's entry when it has the repository, else the fallback's
         root = cache.repo_dir(url)
+        primary = cache.repos_dir / root.name
+        if cache.fallback is not None and root != primary and not _snapshot_of(root):
+            root = primary  # the fallback's entry is incomplete: fetch into the primary
         refs_path = root / "refs.json"
         refs = _read_refs(refs_path)
         snapshots = root / "snapshots"

@@ -16,9 +16,10 @@ Identity keys (all optional except name):
     license = "..."
     repos = ["packages/"]             # recipe dirs, relative to the project dir;
                                       # a recipe may write it, and it is ignored
+    cache = ".gnb"                    # package cache, relative to the project dir (~/.gnb when
+                                      # omitted); a recipe may write it, and it is ignored
 
 Version tables: "default" is the fallback template, every other key a pin
-overlaid on it field by field (selected by the solver or `inputs.select_version`):
 
     [versions.default]
     url = "..."                       # git, archive or local path (default ".")
@@ -154,7 +155,7 @@ def load_package(root: Path) -> Recipe:
         )
     validate.table_fields(
         path, GNB_TOML, data,
-        {"name", "kind", "version", "description", "license", "repos", "versions"},
+        {"name", "kind", "version", "description", "license", "repos", "versions", "cache"},
     )
 
     if "name" not in data:
@@ -166,8 +167,10 @@ def load_package(root: Path) -> Recipe:
     for key in ("version", "description", "license"):
         if not isinstance(data.get(key, ""), str):
             raise GnbError(f"{path}: {key} must be a string")
-    # a recipe's `repos` parses and is ignored; a project's defaults to ["packages"]
     repos = validate.paths(path, "repos", data.get("repos", []))
+    cache = data.get("cache")
+    if cache is not None and (not isinstance(cache, str) or not cache):
+        raise GnbError(f"{path}: cache must be a path")
 
     raw = data.get("versions", {})
     if not isinstance(raw, dict):
@@ -182,6 +185,7 @@ def load_package(root: Path) -> Recipe:
         name=name, kind=kind, versions=versions,
         version=data.get("version", ""), repos=repos,
         description=data.get("description", ""), license=data.get("license", ""),
+        cache=cache,
     )
 
 
@@ -269,6 +273,7 @@ def load_project(root: Path) -> Project:
         license=recipe.license,
         url=default.url,
         entry=default.entry,
+        cache=recipe.cache,
     )
 
 

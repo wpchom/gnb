@@ -6,25 +6,29 @@ from pathlib import Path
 from .. import GnbError, log
 from ..package import sources
 from ..package.cache import Cache
-from ..plan import recipes
+from ..plan import recipes, tomlparse
 from . import Command, add_download_args, read_download_settings
 
 
 class _PackageAction(Command):
-    """A cache action: -g selects the cache, pkgname names the package."""
+    """A cache action on the cache the `gnb.toml` in the current directory names (`cache`,
+    a path relative to it; `~/.gnb` when it says nothing); pkgname names the package.
+
+    An action reads and writes the one cache it selects: `list`, `clean` and `remove`
+    show or delete what is there, never what the fallback holds."""
 
     pkgname_nargs: str | None = None
 
     def add_args(self, parser: argparse.ArgumentParser) -> None:
         parser.add_argument("pkgname", nargs=self.pkgname_nargs, help="package name")
-        parser.add_argument(
-            "-g", "--global", dest="global_cache", action="store_true",
-            help="use the global cache ~/.gnb instead of ./.gnb",
-        )
 
     @staticmethod
-    def cache(args: argparse.Namespace) -> Cache:
-        return Cache(Cache.default_root(args.global_cache))
+    def cache(args: argparse.Namespace, *, fallback: bool = True) -> Cache:
+        """The cache an action works on, as the gnb.toml in the current directory names it.
+        `fetch` reads `~/.gnb` as its fallback, as a build does; `list`, `clean` and
+        `remove` never look at it."""
+        root = tomlparse.load_project(Path.cwd()).cache_root()
+        return Cache.with_fallback(root) if fallback else Cache(root)
 
 
 class PackageListCommand(_PackageAction):
@@ -33,7 +37,7 @@ class PackageListCommand(_PackageAction):
     pkgname_nargs = "?"
 
     def run(self, args: argparse.Namespace) -> None:
-        cache = self.cache(args)
+        cache = self.cache(args, fallback=False)
         names = [d.name for d in Cache.subdirectories(cache.packages_dir)]
         if args.pkgname:
             if args.pkgname not in names:
@@ -97,7 +101,7 @@ class _PackageDelete(_PackageAction):
         raise NotImplementedError
 
     def run(self, args: argparse.Namespace) -> None:
-        root = self.root(self.cache(args), args.pkgname)
+        root = self.root(self.cache(args, fallback=False), args.pkgname)
         targets = Cache.delete_versions(root, args.pkgname, args.version, args.all, self.name)
         if args.verbose:
             for directory in targets:
