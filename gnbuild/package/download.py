@@ -110,7 +110,8 @@ class Aria2Downloader(FileDownloader):
     ) -> list[str]:
         cmd = [
             self.executable, "-c", "--max-tries=1", "--connect-timeout=15",
-            "--lowest-speed-limit=1K", f"-x{settings.jobs}", f"-s{settings.jobs}",
+            # aria2c itself refuses -x outside 1-16, so more `jobs` only adds segments
+            "--lowest-speed-limit=1K", f"-x{min(settings.jobs, 16)}", f"-s{settings.jobs}",
             "--allow-overwrite=true",
             "--auto-file-renaming=false", "--file-allocation=none", f"--user-agent={USER_AGENT}",
             "-d", str(part.parent), "-o", part.name,

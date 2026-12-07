@@ -40,6 +40,7 @@ class GNBackend(ExternalBackend):
     def __init__(self, plan) -> None:
         super().__init__(plan)
         self._configs: dict[tuple[str, str], dict] = {}
+        self._archive_inputs: dict[tuple[str, str], set[str]] = {}
 
     # ---- one package
 
@@ -143,6 +144,7 @@ class GNBackend(ExternalBackend):
             )
             for label, found in sorted(own.items())
         }
+        self._drop_absorbed(node, targets)
         if node.is_project:
             # the project registers nothing and exports nothing: `introspect` is only asked
             # for the files its own ninja builds (`ExternalBackend.build`)
@@ -215,6 +217,87 @@ class GNBackend(ExternalBackend):
             ],
         )
 
+    def _drop_absorbed(self, node: PackageNode, targets: dict) -> None:
+        """Stop a consumer from linking objects a `complete_static_lib` already carries.
+
+        GN links such an archive alone; the objects of its own `source_set` dependencies are
+        inside it, so a consumer must not link them again. They leave the archive's `link_deps`
+        (and with it the registration's `public_deps`), which is what puts their configs, and
+        their object files, on a consumer's link line.
+        """
+        absorbed = self._absorbed_targets(node, targets)
+        build = Path(node.builddir)
+        for target in targets.values():
+            if self._own_relative(target.artifact, build) is None:
+                continue
+            if not target.artifact.endswith(".a") or not absorbed:
+                continue
+            target.link_deps = [dep for dep in target.link_deps if dep not in absorbed]
+
+    def _absorbed_targets(self, node: PackageNode, targets: dict) -> set[str]:
+        """The targets a `complete_static_lib` archive of this package already carries.
+
+        Such an archive merges the objects of everything it depends on, and GN links it alone:
+        its consumers never see those objects. `gn desc` does not report the flag, so the
+        package's own ninja is asked, through the archive's inputs, what it is made of.
+        A target with no object of its own (a group, an action) is never one of them.
+        """
+        build = Path(node.builddir)
+        inside: set[str] = set()
+        for target in targets.values():
+            rel = self._own_relative(target.artifact, build)
+            if rel is not None and rel.endswith(".a"):
+                inside |= self._archive_objects(node, rel)
+        if not inside:
+            return set()
+        absorbed: set[str] = set()
+        for name, target in targets.items():
+            objects = [
+                rel for item in (target.artifact, *target.libs)
+                if (rel := self._own_relative(item, build)) is not None and rel.endswith(".o")
+            ]
+            if objects and all(item in inside for item in objects):
+                absorbed.add(name)
+        return absorbed
+
+    @staticmethod
+    def _own_relative(path: str, build: Path) -> str | None:
+        """`path` below `build`, unless it lies in a package's own nested build directory
+        (`<build>/packages/<name>/...`), which produces another package's files."""
+        try:
+            rel = Path(path).relative_to(build).as_posix()
+        except ValueError:
+            return None
+        return None if rel.startswith("packages/") else rel
+
+    def _archive_objects(self, node: PackageNode, rel: str) -> set[str]:
+        """The objects one archive target is made from, or an empty set if it is no archive.
+
+        `ninja -t query` lists the rule's explicit inputs; the ones after a `|` are what the
+        rule also waits for (the archives of a complete library), not what `ar` takes.
+        """
+        key = (node.builddir, rel)
+        if key not in self._archive_inputs:
+            ninja = utils.find_tool("ninja")
+            if ninja is None:  # `gnb config` without ninja: no absorption, the build still works
+                return set()
+            text = utils.run_command(
+                [ninja, "-C", node.builddir, "-t", "query", rel],
+                node.builddir, stream=False,
+            )
+            rule, names = "", set()
+            for line in text.splitlines():
+                if line.startswith("  input: "):
+                    rule = line[len("  input: "):].strip()
+                elif rule and line.startswith("    ") and not line.startswith("      "):
+                    entry = line.strip()
+                    if entry.startswith("|"):
+                        break
+                    if entry.endswith(".o"):
+                        names.add(entry)
+            self._archive_inputs[key] = names if rule in ("alink", "alink_thin") else set()
+        return self._archive_inputs[key]
+
     @staticmethod
     def _forwards_to_another_package(found: dict) -> bool:
         """A `gnb_package` group: a group with no files of its own whose dependencies all lie
@@ -278,6 +361,9 @@ class GNBackend(ExternalBackend):
         forget the answers `gn desc` gave about it."""
         self._cps.pop(name, None)
         self._configs = {k: v for k, v in self._configs.items() if k[0] != node.builddir}
+        self._archive_inputs = {
+            k: v for k, v in self._archive_inputs.items() if k[0] != node.builddir
+        }
         if (Path(node.builddir) / "build.ninja").is_file():
             ninja = backends.require_tool("ninja")
             utils.run_command([ninja, "-C", node.builddir, "build.ninja"], name)

@@ -178,12 +178,16 @@ class OutputDir:
 
     def _remove_stale_packages(self) -> None:
         """Remove the registration of every package the plan no longer has: its `.cps`
-        would still be offered to `gnb_whole_config`, and its `BUILD.gn` to `gnb_package`."""
+        would still be offered to `gnb_whole_config`, and its `BUILD.gn` to `gnb_package`.
+
+        Only a directory gnb wrote a registration into (one holding the `info.gni` that
+        `write_package_info` writes) is removed: the output directory may be the project
+        directory itself, whose `packages/` then also holds the recipes."""
         directory = self.gn.outdir / "packages"
         if not directory.is_dir():
             return
         for path in directory.iterdir():
-            if path.name in self.plan.packages:
+            if path.name in self.plan.packages or not (path / "info.gni").is_file():
                 continue
             try:
                 shutil.rmtree(path)

@@ -242,12 +242,13 @@ class TestCommands:
         assert expected <= set(args)
         assert args[-1] == "http://h/f.bin" and "f.bin.part" in args
 
-    def test_aria2c_connections_match_segments_above_sixteen(self):
+    def test_aria2c_connections_stop_at_sixteen_while_segments_do_not(self):
+        """aria2c refuses -x outside 1-16; `jobs` above that only adds segments."""
         cmd = Aria2Downloader().build_command(
             "http://h/f.bin", Path("f.bin.part"), DownloadSettings(jobs=32), verbose=False
         )
-        assert "-x32" in cmd and "-s32" in cmd
-        assert not any(flag.startswith("-x") and flag != "-x32" for flag in cmd)
+        assert "-x16" in cmd and "-s32" in cmd
+        assert "-x32" not in cmd
 
     @pytest.mark.parametrize("terminal, flag", [(False, "false"), (True, "true")])
     def test_aria2c_colours_follow_the_terminal(

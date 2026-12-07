@@ -1,6 +1,6 @@
 """Shared part of the backends that build packages with their own ninja-based build system.
 
-Such a package is a black box to GN: one GN action runs the package's ninja (`runner.py`)
+Such a package is a black box to GN: an action per target runs the package's ninja (`runner.py`)
 and a few `config`s carry its usage requirements (`interface.py`). A subclass only says how
 to configure the build system and how to read the interface back (CMake: an injected module
 reports it; meson: introspection plus the recipe's `exports`; GN: `gn desc`).

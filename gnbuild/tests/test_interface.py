@@ -40,6 +40,14 @@ def test_closure_leaves_out_targets_nothing_exports_needs():
     assert [t.name for t in interface.closure()] == ["a"]
 
 
+def test_an_export_naming_an_unknown_component_is_an_error():
+    interface = Interface(
+        {"a": TargetInterface(name="a", libs=["/x/liba.a"])}, exports=["ghost"]
+    )
+    with pytest.raises(GnbError, match="exports unknown component 'ghost'"):
+        interface.closure("pkg")
+
+
 def test_a_dangling_reference_is_an_error_not_a_key_error():
     interface = Interface({"a": target("a", link_deps=["missing"])}, ["a"])
     with pytest.raises(GnbError, match="component 'a' requires unknown component 'missing'"):
@@ -81,14 +89,18 @@ def test_defines_with_quotes_and_dollars_are_escaped():
     assert 'defines = ["X=\\"a b\\"", "Y=\\$Z"]' in rendered
 
 
-def test_built_artifacts_are_declared_outputs_and_consumers_wait_for_the_action():
+def test_each_target_has_its_own_action_and_a_consumer_waits_for_that_one():
+    """Two libraries are two archives: one action each, so naming `a` builds `a` only."""
     interface = Interface({"a": target("a", link_deps=["b"]), "b": target("b")}, ["a"])
     rendered = text(interface)
-    assert 'outputs = [ "$root_build_dir/packages/p/build/libb.a", ' in rendered
-    assert '"$root_build_dir/packages/p/build/liba.a" ]' in rendered
+    assert 'action("b_build")' in rendered and 'action("a_build")' in rendered
+    assert (
+        'outputs = [ "$root_build_dir/packages/p/build/libb.a" ]' in rendered
+        and 'outputs = [ "$root_build_dir/packages/p/build/liba.a" ]' in rendered
+    )
     assert (
         'group("a") {\n  public_configs = [ ":a_public" ]\n'
-        '  public_deps = [ ":b", ":p_build" ]'
+        '  public_deps = [ ":b", ":a_build" ]'
     ) in rendered
     assert 'group("default") {\n  public_deps = [ ":a" ]' in rendered
 
@@ -192,8 +204,8 @@ def test_the_action_builds_the_package_where_it_lives_and_links_its_files_where_
     declared paths follow that build's `$root_build_dir`, while the one real build and the
     nested ninja name the package's own build directory."""
     rendered = text(Interface({"a": target("a")}, ["a"]))
-    assert 'depfile = "$root_build_dir/packages/p/gen/p.d"' in rendered
-    assert 'rebase_path("$root_build_dir/packages/p/gen/p.d", root_build_dir)' in rendered
+    assert 'depfile = "$root_build_dir/packages/p/gen/a.d"' in rendered
+    assert 'rebase_path("$root_build_dir/packages/p/gen/a.d", root_build_dir)' in rendered
     assert 'outputs = [ "$root_build_dir/packages/p/build/liba.a" ]' in rendered
     assert '"-C",\n    "/o/packages/p/build",\n    "liba.a",' in rendered
     assert '"--link",\n    "/o/packages/p/build/liba.a",\n    rebase_path("$root_build_dir/packages/p/build/liba.a", root_build_dir),' in rendered

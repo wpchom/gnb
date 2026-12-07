@@ -36,7 +36,7 @@ Errors are printed as `gnb: error: <message>` on stderr with exit code 2; Ctrl+C
 
 ## How a build is wired
 
-The project itself is always built by GN. Each package is handled by the backend its recipe `entry` selects, and every package is a black box with a build directory of its own under `packages/<name>/build/`. One GN action per package runs that package's own ninja; its depfile lists everything the package's build read, so editing a package source rebuilds it. Package interfaces travel as CPS files (`.cps`), the standard package description: the package's own backend writes what using it needs (include directories, defines, flags, libraries), and `gnb config` folds the linked closure together when it writes the registration a consumer's `BUILD.gn` sees.
+The project itself is always built by GN. Each package is handled by the backend its recipe `entry` selects, and every package is a black box with a build directory of its own under `packages/<name>/build/`. One GN action per target runs that package's own ninja; its depfile lists everything the package's build read, so editing a package source rebuilds it. Package interfaces travel as CPS files (`.cps`), the standard package description: the package's own backend writes what using it needs (include directories, defines, flags, libraries), and `gnb config` folds the linked closure together when it writes the registration a consumer's `BUILD.gn` sees.
 
 `gnb_package("mylib") { ... }` (from the `package.gni` template every `BUILD.gn` can use without importing anything) is one exported library, or the `default` group of everything the package exports:
 
@@ -235,7 +235,7 @@ Only GN needs the `style`: `gnbuild/backends/gn/templates/styles/<style>.gni` kn
   packages/<name>/build/.gn         # the .gn of a GN package's own build
   packages/<name>/build/            # the package's own build directory
   packages/<name>/cps/              # the package's CPS files (its interface)
-  packages/<name>/gen/              # the depfile of that package's GN action
+  packages/<name>/gen/              # the depfiles of that package's GN actions
 
 ~/.gnb/  (or the directory `cache` names)   # the package cache, fixed at config time
   downloads/<pkg>/<version>/<sha256>.<ext>   # downloaded archives (.part while downloading)

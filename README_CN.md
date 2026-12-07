@@ -36,7 +36,7 @@ gnb package list|fetch|clean|remove ... [-b DIR]      # 别名: p
 
 ## 构建如何接线
 
-工程本身永远由 GN 构建。每个包由其配方 `entry` 选择的后端处理，且每个包都是黑盒、在 `packages/<name>/build/` 下有自己的构建目录。每个包一个 GN action 运行该包自己的 ninja；其 depfile 记录该包构建读入的一切，改包内源码即触发重建。包间接口以 CPS 文件（`.cps`，标准包描述格式）传递：包自己的后端写出使用它所需的一切（头文件目录、宏定义、flags、库），`gnb config` 在写消费者 `BUILD.gn` 看到的注册文件时把链接闭包折叠在一起。
+工程本身永远由 GN 构建。每个包由其配方 `entry` 选择的后端处理，且每个包都是黑盒、在 `packages/<name>/build/` 下有自己的构建目录。每个目标一个 GN action 运行该包自己的 ninja；其 depfile 记录该包构建读入的一切，改包内源码即触发重建。包间接口以 CPS 文件（`.cps`，标准包描述格式）传递：包自己的后端写出使用它所需的一切（头文件目录、宏定义、flags、库），`gnb config` 在写消费者 `BUILD.gn` 看到的注册文件时把链接闭包折叠在一起。
 
 `gnb_package("mylib") { ... }`（来自每个 `BUILD.gn` 无需 import 即可使用的 `package.gni` 模板）对应一个导出库，或包导出全部目标的 `default` 组：
 
@@ -228,7 +228,7 @@ sysroot = "arm-none-eabi"   # 可选
   packages/<name>/build/.gn         # GN 包自己构建的 .gn
   packages/<name>/build/            # 该包自己的构建目录
   packages/<name>/cps/              # 该包的 CPS 文件（其接口）
-  packages/<name>/gen/              # 该包 GN action 的 depfile
+  packages/<name>/gen/              # 该包各 GN action 的 depfile
 
 ~/.gnb/ （或 `cache` 指定的目录）   # 包缓存，config 时固定
   downloads/<pkg>/<version>/<sha256>.<ext>   # 下载的归档（下载中为 .part）

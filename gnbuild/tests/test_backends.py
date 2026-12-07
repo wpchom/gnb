@@ -930,6 +930,38 @@ class TestGNPackage:
         assert (work / "out" / "packages" / "star" / "build" / ".gn").is_file()
         assert (work / "out" / "packages" / "star" / "build" / "build.ninja").is_file()
 
+    def test_a_complete_archive_is_linked_alone(self, capsys, work):
+        """A `complete_static_lib` carries its own `source_set` dependencies, so GN links the
+        archive by itself. Its registration must not also hand a consumer those objects: the
+        archive and an object that is already inside it are one definition, seen twice."""
+        root = write_project(work / "app", "[versions.default.deps.star]\n")
+        write_files(root / "third_party" / "star", {
+            "BUILD.gn": (
+                'config("star_public") { include_dirs = [ "include" ] }\n'
+                'source_set("base") { sources = [ "base.c" ]\n'
+                '  public_configs = [ ":star_public" ]\n}\n'
+                'static_library("star") {\n  complete_static_lib = true\n'
+                '  deps = [ ":base" ]\n  public_configs = [ ":star_public" ]\n}\n'
+            ),
+            "include/star.h": "int star_level(void);\n",
+            "base.c": "int star_level(void) { return 3; }\n",
+        })
+        write_recipe(root / "packages", "star", {"1.0.0": ""},
+                     url=str(root / "third_party" / "star"),
+                     extra='[versions.default.exports]\nlibs = ["star"]\n')
+        write_files(root, {
+            "main.c": STAR_MAIN,
+            "BUILD.gn": 'gnb_package("star") {}\n\nexecutable("app") {\n'
+                        '  sources = [ "main.c" ]\n  deps = [ ":star" ]\n}\n',
+        })
+        assert gnb(capsys, "config", "out", "-b", root)[0] == 0
+        registered = (work / "out" / "packages" / "star" / "BUILD.gn").read_text()
+        group = registered[registered.index('group("star") {'):]
+        assert '":base"' not in group.split("\n}")[0]  # the archive links alone
+        assert "base.o" not in group.split("\n}")[0]
+        build(capsys, work / "out")  # would be "multiple definition" otherwise
+        assert program(work / "out") == "3"
+
     def test_a_package_dropped_from_the_plan_is_unregistered(self, capsys, work):
         """Its `BUILD.gn` and `.cps` would otherwise keep answering `gnb_package` and
         `gnb_whole_config`, and the project would keep linking a library it no longer has."""
@@ -947,6 +979,26 @@ class TestGNPackage:
         assert not (work / "out" / "packages" / "star").exists()
         build(capsys, work / "out")
         assert program(work / "out") == ""
+
+    def test_a_directory_in_the_output_that_gnb_did_not_register_is_kept(
+        self, capsys, work
+    ):
+        """The output directory may be the project's own, whose `packages/` then also holds
+        the recipe repository: only what gnb wrote a registration into is removed."""
+        root = self.star_project(work)
+        gnb(capsys, "config", "out", "-b", root)
+        recipes = work / "out" / "packages" / "recipes"
+        write_files(recipes, {"l/lib/gnb.toml": ""})
+        (work / "out" / "packages" / "star" / "info.gni").write_text("")
+        (root / "gnb.toml").write_text('name = "app"\nrepos = ["packages"]\n[versions.default]\n')
+        write_files(root, {
+            "BUILD.gn": 'executable("app") {\n  sources = [ "main.c" ]\n}\n',
+            "main.c": "int main(void) { return 0; }\n",
+        })
+        code, _, err = gnb(capsys, "build", "out", "-c")
+        assert code == 0, err
+        assert not (work / "out" / "packages" / "star").exists()
+        assert (recipes / "l" / "lib" / "gnb.toml").is_file()
 
     def test_a_package_whose_source_is_gone_is_named(self, capsys, work):
         root = self.star_project(work)
