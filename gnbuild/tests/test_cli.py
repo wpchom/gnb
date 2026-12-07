@@ -10,7 +10,7 @@ import gnbuild
 from gnbuild.backends.project import OutputDir
 from gnbuild.commands import Command
 from gnbuild.package.download import DownloadSettings
-from gnbuild.plan import Plan
+from gnbuild.plan import Plan, target
 
 from .conftest import (
     needs_aria2c, needs_axel, needs_git, needs_wget, tarball, write_files, write_project,
@@ -428,6 +428,39 @@ class TestPackage:
         source = app_cache / ".gnb" / "packages" / "lib" / "1.0.0"
         assert code == 0, err
         assert out.strip() == f"lib 1.0.0 -> {source}"
+
+    def test_fetch_picks_a_librarys_platform_by_the_profile_target(
+        self, capsys, work, app_cache
+    ):
+        """A library table is chosen by what the profile builds for, not the host."""
+        host = target.host_key()
+        if host is None:
+            pytest.skip("unrecognised host")
+        other = "none-arm" if host != "none-arm" else "none-x64"
+        repo = app_cache / "packages"
+        recipe = write_recipe(
+            repo, "sdk", {"1.0.0": {"body": (
+                f'[versions."1.0.0".platform.{host}]\nurl = "hostsrc"\n'
+                f'[versions."1.0.0".platform.{other}]\nurl = "othersrc"\n'
+            )}},
+            kind="library", entry="",
+        ).resolve()
+        (recipe / "hostsrc").mkdir()
+        (recipe / "othersrc").mkdir()
+        args = ("p", "fetch", "sdk", "-b", str(app_cache), "--repos", str(repo))
+
+        code, out, err = gnb(capsys, *args)
+        assert code == 0, err
+        assert out.strip() == f"sdk 1.0.0 -> {recipe / 'hostsrc'}"
+
+        os_name, cpu = other.split("-")
+        profile = work / "cross.toml"
+        profile.write_text(
+            f'[profile]\nname = "cross"\n[platform]\nos = "{os_name}"\ncpu = "{cpu}"\n'
+        )
+        code, out, err = gnb(capsys, *args, "-p", str(profile))
+        assert code == 0, err
+        assert out.strip() == f"sdk 1.0.0 -> {recipe / 'othersrc'}"
 
     def test_fetch_proxy_applies_to_the_repository_too(self, capsys, work, server, app_cache):
         code, _, err = gnb(

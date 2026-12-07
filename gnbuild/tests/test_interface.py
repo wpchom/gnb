@@ -40,6 +40,26 @@ def test_closure_leaves_out_targets_nothing_exports_needs():
     assert [t.name for t in interface.closure()] == ["a"]
 
 
+def test_a_dangling_reference_is_an_error_not_a_key_error():
+    interface = Interface({"a": target("a", link_deps=["missing"])}, ["a"])
+    with pytest.raises(GnbError, match="component 'a' requires unknown component 'missing'"):
+        interface.closure()
+
+
+def test_a_component_cycle_is_an_error_not_a_hang():
+    interface = Interface({"a": target("a", link_deps=["b"]), "b": target("b", link_deps=["a"])},
+                          ["a"])
+    with pytest.raises(GnbError, match="component dependency cycle: a -> b -> a"):
+        interface.closure()
+
+
+def test_a_long_chain_does_not_hit_the_recursion_limit():
+    names = [str(n) for n in range(1500)]
+    targets = {names[n]: target(names[n], link_deps=[names[n - 1]]) for n in range(1, 1500)}
+    targets["0"] = target("0")
+    assert [t.name for t in Interface(targets, [names[-1]]).closure()] == names
+
+
 @needs_gn
 def test_the_registration_is_valid_gn():
     interface = Interface(

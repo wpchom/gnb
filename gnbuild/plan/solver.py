@@ -327,9 +327,15 @@ class Solver:
         recipe = self._locate_recipe(name, entries).recipe
         try:
             rules = [semver.parse_constraint(spec) for spec, _ in wanted]
-            keys = sorted((key for key in recipe.versions if key != "default"), reverse=True)
-            matching = [key for key in keys if all(semver.satisfies(rule, key) for rule in rules)]
-            matching.sort(key=semver.SortKey, reverse=True)
+            matching = sorted(
+                (
+                    key
+                    for key in recipe.versions
+                    if key != "default" and all(semver.satisfies(rule, key) for rule in rules)
+                ),
+                key=semver.SortKey,
+                reverse=True,
+            )
         except ValueError as error:
             raise GnbError(
                 f"package {name!r}: {error}; wanted {_describe_constraints(wanted)}"

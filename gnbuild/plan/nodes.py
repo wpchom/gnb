@@ -11,8 +11,6 @@ from .inputs import Project
 from .target import Target
 from .toolchain import Toolchain
 
-_NONE = type(None)
-
 
 def backend_for(kind: str, entry: str) -> str | None:
     """The backend that handles a package: by entry file name; None for binary or unknown.

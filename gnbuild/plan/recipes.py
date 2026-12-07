@@ -7,6 +7,7 @@ from ..package import repos, sources
 from ..package.cache import Cache
 from ..package.download import DownloadSettings
 from . import inputs, tomlparse
+from .target import Target
 
 
 def find_recipe_dir(directories: list[Path], name: str) -> Path | None:
@@ -21,10 +22,11 @@ def find_recipe_dir(directories: list[Path], name: str) -> Path | None:
 
 def fetch_package(
     name: str, constraint: str, repo_values: list[str], base: Path, cache: Cache,
-    settings: DownloadSettings,
+    settings: DownloadSettings, profile_target: Target = Target(),
 ) -> tuple[str, Path]:
     """Fetch the newest version of `name` satisfying `constraint` ("" = any) from the recipe
-    repositories `repo_values`; returns the version and the source directory."""
+    repositories `repo_values`; returns the version and the source directory.
+    `profile_target` picks a library package's platform (default: this host)."""
     directories = repos.local_dirs(repo_values, base, cache, settings)
     recipe_dir = find_recipe_dir(directories, name)
     if recipe_dir is None:
@@ -32,7 +34,9 @@ def fetch_package(
             f"package {name!r} not found in repos: {', '.join(repo_values)} "
             f"(a recipe is <repo>/{name[0]}/{name}/gnb.toml)"
         )
-    selected = inputs.select_version(tomlparse.load_recipe(recipe_dir), constraint)
+    selected = inputs.select_version(
+        tomlparse.load_recipe(recipe_dir), constraint, profile_target
+    )
     variables = {
         "pkgdir": str(recipe_dir), "version": selected.version,
         "srcdir": str(cache.package_dir(name, selected.version)),

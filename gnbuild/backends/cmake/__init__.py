@@ -3,7 +3,6 @@
 CMake evaluates the usage requirements itself: `gnb_cps.cmake` is injected into the
 configure and writes them as the package's `.cps` document, which `_introspect_targets`
 reads back. That is what keeps PRIVATE properties private and makes the interface follow the
-back. That is what keeps PRIVATE properties private and makes the interface follow the
 package's options.
 """
 

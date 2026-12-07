@@ -28,9 +28,43 @@ def test_match(spec, version, ok):
     assert semver.satisfies(semver.parse_constraint(spec), version) is ok
 
 
-@pytest.mark.parametrize("spec", ["^1", "~1.2", "*", "1.0.0"])
-def test_prereleases_never_match(spec):
+@pytest.mark.parametrize("spec", ["^1", "~1.2", "*", "1.0.0", "^2.0.0-rc1"])
+def test_a_range_never_matches_a_prerelease(spec):
     assert not semver.satisfies(semver.parse_constraint(spec), "1.2.0-rc1")
+    assert not semver.satisfies(semver.parse_constraint(spec), "2.0.0-rc1")
+
+
+@pytest.mark.parametrize(
+    "spec, version",
+    [
+        ("2.0.0-rc1", "2.0.0-rc1"),
+        ("v2.0.0-rc1", "2.0.0-rc1"),
+        ("2.0.0-rc1", "v2.0.0-rc1"),
+        ("2.0.0-rc1+build.5", "2.0.0-rc1"),
+        ("2.0.0-rc1", "2.0.0-rc1+sha.abc"),
+    ],
+)
+def test_an_exact_prerelease_matches_itself(spec, version):
+    assert semver.satisfies(semver.parse_constraint(spec), version)
+
+
+@pytest.mark.parametrize(
+    "spec, version",
+    [
+        ("2.0.0", "2.0.0-rc1"),  # a release never matches a prerelease of it
+        ("2.0.0-rc1", "2.0.0-rc2"),
+        ("2.0.0-rc1", "2.0.0"),  # nor the prerelease pin the release
+    ],
+)
+def test_an_exact_pin_matches_no_other_version(spec, version):
+    assert not semver.satisfies(semver.parse_constraint(spec), version)
+
+
+def test_resolve_honours_an_exact_prerelease_pin():
+    versions = ["1.0.0", "2.0.0-rc1", "2.0.0-rc2"]
+    assert semver.highest_satisfying("2.0.0-rc1", versions) == "2.0.0-rc1"
+    with pytest.raises(ValueError):
+        semver.highest_satisfying("^2", versions)
 
 
 @pytest.mark.parametrize("spec", ["", "  ", "abc", "1.2.3.4", "1..2", "^"])

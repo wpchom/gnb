@@ -168,20 +168,29 @@ class ExternalBackend(BuildBackend):
         """The package's dependencies in the plan, dependencies of dependencies first, each
         name once; binary packages have no registration to depend on."""
         order: list[str] = []
-        seen: set[str] = {name}
-
-        def visit(package: str) -> None:
-            if package in seen:
-                return
-            seen.add(package)
-            target = self.plan.packages[package]
-            for dep in target.deps:
-                visit(dep)
-            if target.kind != "binary":
-                order.append(package)
-
-        for dep in node.deps:
-            visit(dep)
+        complete: set[str] = {name}
+        for start in node.deps:
+            if start in complete:
+                continue
+            active = [start]
+            stack = [(start, iter(self.plan.packages[start].deps))]
+            while stack:
+                package, deps = stack[-1]
+                for dep in deps:
+                    if dep in active:
+                        chain = " -> ".join([*active[active.index(dep):], dep])
+                        raise GnbError(f"package dependency cycle: {chain}")
+                    if dep in complete:
+                        continue
+                    active.append(dep)
+                    stack.append((dep, iter(self.plan.packages[dep].deps)))
+                    break
+                else:
+                    stack.pop()
+                    active.pop()
+                    complete.add(package)
+                    if self.plan.packages[package].kind != "binary":
+                        order.append(package)
         return order
 
     def refresh(self, name: str, node: PackageNode) -> None:

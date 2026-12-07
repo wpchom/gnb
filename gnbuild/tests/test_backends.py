@@ -930,6 +930,31 @@ class TestGNPackage:
         assert (work / "out" / "packages" / "star" / "build" / ".gn").is_file()
         assert (work / "out" / "packages" / "star" / "build" / "build.ninja").is_file()
 
+    def test_a_package_dropped_from_the_plan_is_unregistered(self, capsys, work):
+        """Its `BUILD.gn` and `.cps` would otherwise keep answering `gnb_package` and
+        `gnb_whole_config`, and the project would keep linking a library it no longer has."""
+        root = self.star_project(work)
+        gnb(capsys, "config", "out", "-b", root)
+        build(capsys, work / "out")
+        assert program(work / "out") == "1"
+        (root / "gnb.toml").write_text('name = "app"\nrepos = ["packages"]\n[versions.default]\n')
+        write_files(root, {
+            "BUILD.gn": 'executable("app") {\n  sources = [ "main.c" ]\n}\n',
+            "main.c": "int main(void) { return 0; }\n",
+        })
+        code, _, err = gnb(capsys, "build", "out", "-c")
+        assert code == 0, err
+        assert not (work / "out" / "packages" / "star").exists()
+        build(capsys, work / "out")
+        assert program(work / "out") == ""
+
+    def test_a_package_whose_source_is_gone_is_named(self, capsys, work):
+        root = self.star_project(work)
+        gnb(capsys, "config", "out", "-b", root)
+        shutil.rmtree(root / "third_party" / "star")
+        code, _, err = gnb(capsys, "build", "out")
+        assert code == 2 and "star: its source is missing from" in err and "gnb config" in err
+
     def test_a_consumer_can_link_a_package_library_in_full(self, capsys, work):
         """A GN package's archive is as linkable in full as a CMake one's: the table
         names every static library, exported or not."""

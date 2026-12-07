@@ -30,8 +30,6 @@ CPS_VERSION = "0.15.0"
 CPS_SUBDIR = "cps"
 # the directory pkg-config searches below a prefix it is given: <prefix>/pkgconfig/
 PKG_CONFIG_SUBDIR = "pkgconfig"
-# component types, by what an artifact is (see `_component_type`)
-COMPONENT_TYPES = ("archive", "dylib", "interface")
 
 
 def cps_document(

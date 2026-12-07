@@ -64,22 +64,40 @@ class Interface:
     targets: dict[str, TargetInterface]
     exports: list[str]  # the targets consumers may name; `default` is all of them
 
-    def closure(self) -> list[TargetInterface]:
-        """The exported targets and everything they need, in dependency order."""
+    def closure(self, where: str = "") -> list[TargetInterface]:
+        """The exported targets and everything they need, in dependency order.
+
+        An explicit stack, so a chain of a thousand targets does not hit the recursion
+        limit; a cycle is reported instead of hanging.
+        """
+        prefix = f"{where}: " if where else ""
         order: list[TargetInterface] = []
-        seen: set[str] = set()
-
-        def visit(name: str) -> None:
-            if name in seen:
-                return
-            seen.add(name)
-            target = self.targets[name]
-            for dep in target.link_deps:
-                visit(dep)
-            order.append(target)
-
-        for name in self.exports:
-            visit(name)
+        complete: set[str] = set()
+        for start in self.exports:
+            if start in complete:
+                continue
+            active = [start]
+            stack = [(start, iter(self.targets[start].link_deps))]
+            while stack:
+                name, deps = stack[-1]
+                for dep in deps:
+                    if dep in active:
+                        chain = " -> ".join([*active[active.index(dep):], dep])
+                        raise GnbError(f"{prefix}component dependency cycle: {chain}")
+                    if dep in complete:
+                        continue
+                    if dep not in self.targets:
+                        raise GnbError(
+                            f"{prefix}component {name!r} requires unknown component {dep!r}"
+                        )
+                    active.append(dep)
+                    stack.append((dep, iter(self.targets[dep].link_deps)))
+                    break
+                else:
+                    stack.pop()
+                    active.pop()
+                    complete.add(name)
+                    order.append(self.targets[name])
         return order
 
 
@@ -202,7 +220,7 @@ def render(
     can be several files (a GN `source_set` is its object files), so every one of them is an
     output and a target of the action.
     """
-    closure = interface.closure()
+    closure = interface.closure(where)
     action = package + BUILD_SUFFIX
     _check_names(closure, where)
 

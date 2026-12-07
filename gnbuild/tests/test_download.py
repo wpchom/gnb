@@ -2,13 +2,15 @@ import hashlib
 import json
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
 from gnbuild import GnbError, log
 from gnbuild.package import download as dl
 from gnbuild.package.download import (
-    USER_AGENT, DownloadSettings, GitDownloader, download_file, select_file_downloader,
+    USER_AGENT, Aria2Downloader, DownloadSettings, GitDownloader, download_file,
+    select_file_downloader,
 )
 
 from .conftest import needs_aria2c, needs_axel, needs_curl, needs_git, needs_wget
@@ -240,9 +242,12 @@ class TestCommands:
         assert expected <= set(args)
         assert args[-1] == "http://h/f.bin" and "f.bin.part" in args
 
-    def test_aria2c_connection_cap(self, fake_tools, tmp_path, monkeypatch):
-        args, _ = self.run(fake_tools, tmp_path, monkeypatch, "aria2c", jobs=99)
-        assert "-x16" in args and "-s99" in args
+    def test_aria2c_connections_match_segments_above_sixteen(self):
+        cmd = Aria2Downloader().build_command(
+            "http://h/f.bin", Path("f.bin.part"), DownloadSettings(jobs=32), verbose=False
+        )
+        assert "-x32" in cmd and "-s32" in cmd
+        assert not any(flag.startswith("-x") and flag != "-x32" for flag in cmd)
 
     @pytest.mark.parametrize("terminal, flag", [(False, "false"), (True, "true")])
     def test_aria2c_colours_follow_the_terminal(

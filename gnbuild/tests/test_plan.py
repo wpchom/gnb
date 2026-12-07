@@ -41,6 +41,25 @@ def test_cli_overrides_reach_the_project_only(app, tmp_path):
     assert plan.packages["lib"].options == {}
 
 
+def test_a_platform_scoped_dependency_on_an_unrecognised_host_is_an_error(app, tmp_path, monkeypatch):
+    """Dropping it silently would build a package the recipe said is for other targets."""
+    from gnbuild.plan import target
+
+    write_recipe(app / "packages", "lib", {"1.0.0": ""})
+    write_project(app, '[deps.lib]\nplatform = "linux"\n')
+    monkeypatch.setattr(target, "host_key", lambda: None)
+    with pytest.raises(GnbError, match="not recognised"):
+        Plan.create(app, tmp_path / "out", cache=tmp_path / "cache")
+
+
+def test_an_unscoped_dependency_survives_an_unrecognised_host(app, tmp_path, monkeypatch):
+    from gnbuild.plan import target
+
+    monkeypatch.setattr(target, "host_key", lambda: None)
+    plan = Plan.create(app, tmp_path / "out", cache=tmp_path / "cache")
+    assert "lib" in plan.packages
+
+
 def test_override_values_are_validated(app, tmp_path):
     with pytest.raises(GnbError, match="list of scalars"):
         Plan.create(app, tmp_path / "out", configs={"cflags": "-g"})

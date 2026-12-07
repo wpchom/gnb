@@ -93,14 +93,21 @@ class PackageFetchCommand(_PackageAction):
             "--repos", action="append", default=[], metavar="DIR_OR_URL",
             help="recipe repository, repeatable and searched in order (required)",
         )
+        parser.add_argument(
+            "-p", "--profile", type=Path,
+            help="profile whose target picks a library package's platform "
+            "(default: this host)",
+        )
         add_download_args(parser)
 
     def run(self, args: argparse.Namespace) -> None:
         if not args.repos:
             raise GnbError("no recipe repositories given; pass --repos DIR_OR_URL")
         cache, settings = self.cache(args), read_download_settings(args)
+        target = tomlparse.load_profile(args.profile).target
         version, path = recipes.fetch_package(
-            args.pkgname, args.version, args.repos, Path(args.projectdir), cache, settings
+            args.pkgname, args.version, args.repos, Path(args.projectdir), cache, settings,
+            target,
         )
         log.result(f"{args.pkgname} {version} -> {path}")
 

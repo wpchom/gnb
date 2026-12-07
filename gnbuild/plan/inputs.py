@@ -23,9 +23,20 @@ class Dependency:
     # the targets the dependency is for (`<os>` or `<os>-<cpu>`): none, every one
     platforms: tuple[str, ...] = ()
 
+    def skipped_for(self, target_key: str | None) -> bool:
+        """Whether the dependency names platforms but `target_key` is unknown, so nothing
+        can tell which of them it is for."""
+        return bool(self.platforms) and target_key is None
+
     def applies_to(self, target_key: str | None) -> bool:
         """Whether the dependency is for what the profile builds for (`<os>-<cpu>`;
-        None when the host is not recognised)."""
+        None when the host is not recognised, which is an error when the dependency is
+        platform-scoped: dropping it silently would leave the build wrong)."""
+        if self.skipped_for(target_key):
+            raise GnbError(
+                f"dependency {self.name!r} is for {', '.join(self.platforms)} and this "
+                "host's os/cpu is not recognised; set the profile's [platform]"
+            )
         return not self.platforms or target_key in self.platforms or any(
             target_key is not None and target_key.startswith(f"{os_name}-")
             for os_name in self.platforms if "-" not in os_name

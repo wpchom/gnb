@@ -11,6 +11,7 @@
 
 import functools
 import os
+import shutil
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -175,6 +176,20 @@ class OutputDir:
             path.parent.mkdir(parents=True, exist_ok=True)
             utils.atomic_write(path, self.package_info(name, node))
 
+    def _remove_stale_packages(self) -> None:
+        """Remove the registration of every package the plan no longer has: its `.cps`
+        would still be offered to `gnb_whole_config`, and its `BUILD.gn` to `gnb_package`."""
+        directory = self.gn.outdir / "packages"
+        if not directory.is_dir():
+            return
+        for path in directory.iterdir():
+            if path.name in self.plan.packages:
+                continue
+            try:
+                shutil.rmtree(path)
+            except OSError as error:
+                raise GnbError(f"cannot remove {path}: {error}") from error
+
     @_uses_tools
     def configure(self) -> None:
         """Configure every package with its own flags, register it with GN and write its
@@ -185,6 +200,7 @@ class OutputDir:
         toolchain and the scripts.
         """
 
+        self._remove_stale_packages()
         toolchain.check_target(self.plan.profile, self.gn.outdir)
         utils.ensure_ignored_dir(self.gn.outdir)
         for name, node, backend in self.packages():
@@ -207,6 +223,10 @@ class OutputDir:
     ) -> None:
         """Bring the package's registration up to date with its build system's own inputs,
         then build it ahead of the project (backends without a build of their own do nothing)."""
+        if not node.is_project and not Path(node.root).is_dir():
+            raise GnbError(
+                f"{name}: its source is missing from {node.root}; run `gnb config` again"
+            )
         backend.refresh(name, node)
         if not node.is_project:
             self._register(name, node, backend)
