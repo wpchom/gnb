@@ -1,10 +1,11 @@
 """Typed build-plan nodes; `from_json` validates data read back from build.json."""
 
+import re
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import ClassVar
 
-from .. import GnbError
+from .. import GnbError, utils
 from . import validate
 from .inputs import Project
 from .target import Target
@@ -108,6 +109,17 @@ class ProjectNode(_Node):
         )
 
 
+def _rewrite_root(text: str, planned: str, source: str) -> str:
+    """`text` with the planned source directory replaced by `source`, as a whole path
+    component: `/c/lib/1.0.0-extra` is a different directory and stays, while
+    `-I/c/lib/1.0.0/inc` and `-DROOT=/c/lib/1.0.0/x` follow. The path may start a string,
+    follow a separator or flag, or be the prefix after `-I`/`-L`."""
+    pattern = (
+        r"(?:(?<=^)|(?<=[\s=:,;])|(?<=-I)|(?<=-L))" + re.escape(planned) + r"(?=/|$)"
+    )
+    return re.sub(pattern, source.replace("\\", "\\\\"), text)
+
+
 @dataclass
 class PackageNode(_Node):
     recipe: str
@@ -140,6 +152,18 @@ class PackageNode(_Node):
     def backend(self) -> str | None:
         """Which backend handles the package: from its kind and entry, never stored."""
         return backend_for(self.kind, self.entry)
+
+    def move_source(self, source: Path) -> None:
+        """Record that the source lives at `source` (found in the fallback cache) instead of
+        the planned `root`: `entry`, `configs` and `options` name paths under `root` and
+        move with it; the entry and `scripts` of a recipe (`${pkgdir}/...`) name the
+        recipe's directory and stay."""
+        if self.entry and Path(self.entry).is_relative_to(self.root):
+            self.entry = str(source / Path(self.entry).relative_to(self.root))
+        moved = lambda text: _rewrite_root(text, self.root, str(source))
+        self.configs = utils.map_strings(self.configs, moved)
+        self.options = utils.map_strings(self.options, moved)
+        self.root = str(source)
 
     def check(self, where: str) -> None:
         if self.kind not in ("source", "binary", "library"):

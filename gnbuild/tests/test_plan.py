@@ -391,3 +391,35 @@ def test_from_json_rejects_non_objects(plan):
     for data in ([], "x", None, 3):
         with pytest.raises(GnbError):
             Plan.from_json(data, plan.path)
+
+
+@pytest.mark.parametrize(
+    "written, moved",
+    [
+        ("{root}", "{source}"),
+        ("{root}/inc", "{source}/inc"),
+        ("-I{root}/inc", "-I{source}/inc"),
+        ("-DROOT={root}", "-DROOT={source}"),
+        # a sibling of the source directory is a different directory and stays
+        ("{root}-extra/inc", "{root}-extra/inc"),
+        ("/elsewhere{root}/inc", "/elsewhere{root}/inc"),
+    ],
+)
+def test_moving_a_source_rewrites_paths_by_component_not_by_prefix(written, moved):
+    """A found-in-the-fallback move rewrites what names the planned source directory, and
+    nothing that merely starts with the same characters."""
+    from gnbuild.plan.nodes import PackageNode
+
+    root, source = "/cache/packages/lib/1.0.0", "/home/u/.gnb/packages/lib/1.0.0"
+    node = PackageNode(
+        recipe="", kind="source", version="1.0.0", url="", hash="", root=root,
+        builddir="/out", entry=f"{root}/BUILD.gn", exports={},
+        configs={"include_dirs": [written.format(root=root)]},
+        options={"CONF": written.format(root=root)},
+        deps=[], scripts=[], license="",
+    )
+    node.move_source(Path(source))
+    expected = moved.format(root=root, source=source)
+    assert node.configs["include_dirs"] == [expected]
+    assert node.options["CONF"] == expected
+    assert node.entry == f"{source}/BUILD.gn"

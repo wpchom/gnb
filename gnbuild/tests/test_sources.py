@@ -1,4 +1,6 @@
 import hashlib
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -119,7 +121,7 @@ class TestArchive:
         for sha, url in (("0" * 64, "/x.tar.gz"), ("0" * 64, "/missing.tar.gz")):
             with pytest.raises(GnbError):
                 sources.fetch("lib", "1.0.0", server.url + url, sha, cache, tmp_path)
-        assert list(cache.root.glob("*/*")) == []  # no <name> or <version> directories
+        assert not list(cache.root.glob("packages/*/*"))  # no <name> or <version> directories
 
     def test_an_interrupted_fetch_leaves_no_empty_directories(
         self, lib, cache, tmp_path, monkeypatch
@@ -132,7 +134,7 @@ class TestArchive:
         monkeypatch.setattr(sources, "_populate", interrupt)
         with pytest.raises(KeyboardInterrupt):
             sources.fetch("lib", "1.0.0", url, sha, cache, tmp_path)
-        assert list(cache.root.glob("*/*")) == []
+        assert not list(cache.root.glob("packages/*/*"))
 
     def test_a_source_that_ships_the_reserved_marker_is_refused(self, server, cache, tmp_path):
         data = tarball({sources.MARKER_FILE: "mine"})
@@ -279,3 +281,23 @@ def test_an_archive_in_the_other_cache_is_extracted_not_downloaded_again(
 def test_a_first_fetch_is_not_a_warning(lib, cache, tmp_path, capsys):
     sources.fetch("lib", "1.0.0", *lib, cache, tmp_path)
     assert "warning" not in capsys.readouterr().err
+
+
+def test_two_processes_fetching_the_same_entry_at_once_both_succeed(lib, tmp_path):
+    """A shared cache: a second process waits for the entry's lock and then finds it
+    published, instead of racing the first one's download file."""
+    url, sha = lib
+    script = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        f"sys.path.insert(0, {str(Path(sources.__file__).resolve().parents[2])!r})\n"
+        "from gnbuild.package import sources\n"
+        "from gnbuild.package.cache import Cache\n"
+        f"sources.fetch('lib', '1.0.0', {url!r}, {sha!r}, Cache(Path({str(tmp_path / 'cache')!r})), Path({str(tmp_path)!r}))\n"
+    )
+    processes = [
+        subprocess.Popen([sys.executable, "-B", "-c", script]) for _ in range(3)
+    ]
+    assert [process.wait() for process in processes] == [0, 0, 0]
+    entry = tmp_path / "cache" / "packages" / "lib" / "1.0.0"
+    assert sources.read_marker(entry)["hash"] == sha

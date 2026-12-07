@@ -11,24 +11,44 @@ from . import Command, add_download_args, read_download_settings
 
 
 class _PackageAction(Command):
-    """A cache action on the cache the `gnb.toml` in the current directory names (`cache`,
-    a path relative to it; `~/.gnb` when it says nothing); pkgname names the package.
-
-    An action reads and writes the one cache it selects: `list`, `clean` and `remove`
-    show or delete what is there, never what the fallback holds."""
+    """A cache action on a project's own cache: the one its `gnb.toml` names with `cache`
+    (a path relative to it). The global `~/.gnb` is never the target, not even for a
+    project that names no cache: deciding between the two by which directory the command
+    was run from deletes the wrong one too easily. `list`, `clean` and `remove` read and
+    write that cache only; `fetch` reads `~/.gnb` as its fallback, as a build does."""
 
     pkgname_nargs: str | None = None
 
     def add_args(self, parser: argparse.ArgumentParser) -> None:
         parser.add_argument("pkgname", nargs=self.pkgname_nargs, help="package name")
+        parser.add_argument(
+            "-b", "--projectdir", type=Path, default=Path.cwd(),
+            help="project directory (default: the current one)",
+        )
 
     @staticmethod
     def cache(args: argparse.Namespace, *, fallback: bool = True) -> Cache:
-        """The cache an action works on, as the gnb.toml in the current directory names it.
-        `fetch` reads `~/.gnb` as its fallback, as a build does; `list`, `clean` and
-        `remove` never look at it."""
-        root = tomlparse.load_project(Path.cwd()).cache_root()
-        return Cache.with_fallback(root) if fallback else Cache(root)
+        """The project's own cache, as `--projectdir` names it; a project with no `gnb.toml`,
+        or one whose `gnb.toml` names no `cache`, has none: nothing is guessed."""
+        root = Path(args.projectdir)
+        if not (root / tomlparse.GNB_TOML).is_file():
+            raise GnbError(
+                f"{root} has no {tomlparse.GNB_TOML}; pass -b DIR to name the project"
+            )
+        cache = Cache(tomlparse.load_project(root).cache_root())
+        global_cache = (Path.home() / ".gnb").resolve()
+        overlaps = (
+            cache.root == global_cache
+            or cache.root.is_relative_to(global_cache)
+            or global_cache.is_relative_to(cache.root)
+        )
+        if overlaps:
+            raise GnbError(
+                f"{root / tomlparse.GNB_TOML}: cache {cache.root} overlaps the global "
+                f"cache {global_cache}; `gnb package` acts on a project cache only. Name "
+                'one with cache = ".gnb" to keep the package cache beside the project'
+            )
+        return Cache.with_fallback(cache.root) if fallback else cache
 
 
 class PackageListCommand(_PackageAction):
@@ -80,7 +100,7 @@ class PackageFetchCommand(_PackageAction):
             raise GnbError("no recipe repositories given; pass --repos DIR_OR_URL")
         cache, settings = self.cache(args), read_download_settings(args)
         version, path = recipes.fetch_package(
-            args.pkgname, args.version, args.repos, Path.cwd(), cache, settings
+            args.pkgname, args.version, args.repos, Path(args.projectdir), cache, settings
         )
         log.result(f"{args.pkgname} {version} -> {path}")
 

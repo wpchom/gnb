@@ -7,10 +7,14 @@ and sha256-checked. Cache-managed sources carry a `.gnb` marker (url, hash,
 version); an entry is reused only when its url and hash match.
 """
 
+import fcntl
+import hashlib
 import os
 import shutil
 import tempfile
 import tomllib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -74,6 +78,27 @@ def _complete(target: Path, fields: dict, where: str) -> bool:
     return True
 
 
+@contextmanager
+def _entry_lock(root: Path, *, entry: Path) -> Iterator[None]:
+    """Hold the lock of one cache entry, waiting for another process publishing the same
+    one: two `gnb config` runs may fetch a package at the same time, and only one may write
+    its download file and entry. Locks live under `<cache>/.locks`, never inside a package
+    directory: an entry is published by renaming a whole directory into place."""
+    path = root / ".locks" / hashlib.sha256(str(entry).encode()).hexdigest()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(path, "w")
+    except OSError:  # an unwritable cache reports that when it fetches, not here
+        yield
+        return
+    with handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 def fetch(
     name: str,
     version: str,
@@ -113,8 +138,12 @@ def fetch(
             log.warn(f"{where}: incomplete cache entry {target}, fetching it again")
         cache.ensure()
         try:
-            with log.progress(f"fetching {where} ({kind})"):
-                _install(kind, name, version, url, digest, fields, cache, target, settings)
+            with _entry_lock(cache.root, entry=target), log.progress(
+                f"fetching {where} ({kind})"
+            ):
+                # another process may have published this entry while we waited
+                if not _complete(target, fields, where):
+                    _install(kind, name, version, url, digest, fields, cache, target, settings)
         except (GnbError, OSError, KeyboardInterrupt) as e:
             # leave no empty package/download directories behind a failed or interrupted fetch
             downloads = cache.download_root(name)

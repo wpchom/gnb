@@ -1,5 +1,6 @@
 name = "lvgl_sdl"
 repos = ["packages/"]
+cache = ".gnb"
 
 # options merge per profile: the profile's [options] overlays these
 [versions.default.deps.lvgl]

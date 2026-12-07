@@ -303,11 +303,16 @@ class Plan:
                 name, node.version, node.url, node.hash, cache, Path(node.recipe).parent,
                 self.download,
             )
-            if str(path) != node.root:
-                if cache.fallback is None or path != cache.fallback.package_dir(name, node.version):
-                    raise GnbError(f"{name}: fetched to {path}, but the plan expects {node.root}")
-                node.root = str(path)
-                moved = True
+            if str(path) == node.root:
+                continue
+            # the source was found in the fallback: what was planned relative to the
+            # planned source directory moves with it
+            if cache.fallback is None or path != cache.fallback.package_dir(name, node.version):
+                raise GnbError(f"{name}: fetched to {path}, but the plan expects {node.root}")
+            if name == self.profile.toolchain.package:
+                self.profile.toolchain = self.profile.toolchain.moved_source(node, Path(path))
+            node.move_source(Path(path))
+            moved = True
         return moved
 
     def write(self) -> Path:

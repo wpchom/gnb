@@ -116,12 +116,19 @@ def run_command(
     return "" if stream else stdout.strip()
 
 
-def expand_variables(value, values: dict[str, str]):
-    """Copy a JSON value, substituting only known ${key} variables."""
+def map_strings(value, change):
+    """Copy a JSON value, replacing every string in it with `change(string)`."""
     if isinstance(value, str):
-        return re.sub(r"\$\{([^{}]+)\}", lambda m: values.get(m[1], m[0]), value)
+        return change(value)
     if isinstance(value, list):
-        return [expand_variables(item, values) for item in value]
+        return [map_strings(item, change) for item in value]
     if isinstance(value, dict):
-        return {key: expand_variables(item, values) for key, item in value.items()}
+        return {key: map_strings(item, change) for key, item in value.items()}
     return value
+
+
+def expand_variables(value, values: dict[str, str]):
+    """:func:`map_strings` that substitutes only known ${key} variables."""
+    return map_strings(
+        value, lambda text: re.sub(r"\$\{([^{}]+)\}", lambda m: values.get(m[1], m[0]), text)
+    )

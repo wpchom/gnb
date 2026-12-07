@@ -7,7 +7,9 @@ for: that is the profile's `Target`.
 """
 
 import re
-from dataclasses import dataclass, fields
+
+from dataclasses import dataclass, fields, replace
+from pathlib import Path
 
 from .. import GnbError, utils
 
@@ -24,6 +26,20 @@ class Toolchain:
     style: str = "gcc"  # a builtin GN style name, or a path to the toolchain's own .gni
     prefix: str = ""  # put before cc, cxx and ar
     sysroot: str = ""  # an absolute directory; "" = it declares none
+
+    @property
+    def package(self) -> str:
+        """The package whose `toolchain.toml` this is (`toolchain = "@name"`), else ""."""
+        return self.name[1:] if self.name.startswith("@") else ""
+
+    def moved_source(self, node, source: Path) -> "Toolchain":
+        """The same toolchain for its package's source living at `source` (found in the
+        fallback cache) instead of the planned `node.root`: a sysroot under the planned
+        one follows it."""
+        if self.sysroot and not Path(self.sysroot).is_dir():
+            sysroot = str(source / Path(self.sysroot).relative_to(node.root))
+            return replace(self, sysroot=sysroot)
+        return self
 
     @staticmethod
     def builtin_style_of(style: str) -> bool:

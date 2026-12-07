@@ -20,7 +20,7 @@ gnb config OUTDIR [-b DIR] [-p FILE] [--configs KEY=TOML] [--options KEY=TOML]
                [-x PROXY] [-j N] [--skip] [-v]   # 别名: f
 gnb build OUTDIR [-j N] [-c] [-v]                        # 别名: b
 gnb clean OUTDIR [-v]                                    # 别名: c
-gnb package list|fetch|clean|remove ...               # 别名: p
+gnb package list|fetch|clean|remove ... [-b DIR]      # 别名: p
 ```
 
 所有命令支持 `--help`；顶层入口支持 `--version`。
@@ -28,9 +28,9 @@ gnb package list|fetch|clean|remove ...               # 别名: p
 - `gnb config OUTDIR` 制定计划、把每个包的源码取进缓存（依赖优先；`-x` 指定代理，缺省 `$GNB_URL_PROXY`；`-j N` 每个下载的连接数，缺省 8）、配置每个包并运行 `gn gen`。`-b DIR` 工程目录（缺省当前目录），`-p FILE` profile。`--skip` 不取源码（源码必须已在缓存）。包缓存由工程 `gnb.toml` 的 `cache` 指定，是相对该文件的路径；不写则为 `~/.gnb`。缓存缺少的条目先到 `~/.gnb` 查找，命中则就地使用、不再下载。
 - `gnb build OUTDIR` 构建。`-j N` 并行数；`-c` 按记录的参数重新计划并先重新配置；不带 `-c` 时输入自 `config` 起不得变化。
 - `gnb clean OUTDIR` 删除构建产物，保留配置。
-- `gnb package ...` 管理当前目录 `gnb.toml` 所指定的包缓存（`cache`；不写则为 `~/.gnb`）；`list`、`clean`、`remove` 只作用于这一份。`fetch NAME [VERSION] --repos DIR_OR_URL ...` 的配方仓库只来自 `--repos`，并且和构建一样复用 `~/.gnb` 里已有的内容。`clean`/`remove` 需要精确版本或 `--all`，绝不接受约束：`clean` 删解压源码保留下载，`remove` 删下载保留源码。
+- `gnb package ...` 只管理某个工程自己的包缓存，即其 `gnb.toml` 用 `cache` 指定的那一份（`-b DIR` 指定工程，缺省当前目录）。它绝不作用于全局 `~/.gnb`：工程的 `gnb.toml` 没写 `cache`、或目录里没有 `gnb.toml`，都直接报错而不是去猜。`list`、`clean`、`remove` 只作用于这一份。`fetch NAME [VERSION] --repos DIR_OR_URL ...` 的配方仓库只来自 `--repos`，并且和构建一样复用 `~/.gnb` 里已有的内容。`clean`/`remove` 需要精确版本或 `--all`，绝不接受约束：`clean` 删解压源码保留下载，`remove` 删下载保留源码。
 
-下载从不重试：失败立即报错。可续传工具的部分文件保留，再次运行命令即续传；只对停滞超时、绝不限制总时长（走各工具自己的空闲超时：curl `--speed-limit/--speed-time`、aria2c `--lowest-speed-limit`、wget `--read-timeout`），慢链路上的大包仍能完成。`GNB_DOWNLOADER=<name>` 强制指定下载器（axel 只能这样用：它开传后无限重试，不会被自动选中）。
+下载从不重试：失败立即报错。两个命令同时把同一个包取进一份缓存时排队进行（缓存 `.locks` 下每个条目一把锁），第二个读到的就是已发布的条目，不会失败。可续传工具的部分文件保留，再次运行命令即续传；只对停滞超时、绝不限制总时长（走各工具自己的空闲超时：curl `--speed-limit/--speed-time`、aria2c `--lowest-speed-limit`、wget `--read-timeout`），慢链路上的大包仍能完成。`GNB_DOWNLOADER=<name>` 强制指定下载器（axel 只能这样用：它开传后无限重试，不会被自动选中）。
 
 错误以 `gnb: error: <message>` 输出到 stderr、退出码 2；Ctrl+C 退出码 130。结果走 stdout，其余走 stderr。命令的每个阶段一行（`configuring X (cmake) ✓`），终端上有转圈、按阶段着色（抓取蓝、配置品红、构建青、清理黄；`NO_COLOR` 关闭颜色）；子工具输出被捕获、失败时打印（ninja 失败从第一条 `FAILED:` 起）。`-v` 显示命令与实时工具输出。最后的工程构建始终显示 ninja 自己的输出。
 
@@ -234,6 +234,7 @@ sysroot = "arm-none-eabi"   # 可选
   downloads/<pkg>/<version>/<sha256>.<ext>   # 下载的归档（下载中为 .part）
   packages/<pkg>/<version>/         # 解压或检出的源码
   repos/<sha256(url)>/              # 克隆的远端配方仓库
+  .locks/<sha256(条目)>             # 正在拉取的条目各一把；锁文件保留
 ```
 
 只有身份匹配的完整内容被复用；同版本身份冲突是要求删除缓存条目的错误。归档成员解压前校验符号链接逃逸与路径穿越；仓库按 URL 克隆一次并缓存。

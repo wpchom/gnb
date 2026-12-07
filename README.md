@@ -20,7 +20,7 @@ gnb config OUTDIR [-b DIR] [-p FILE] [--configs KEY=TOML] [--options KEY=TOML]
                [-x PROXY] [-j N] [--skip] [-v]   # alias: f
 gnb build OUTDIR [-j N] [-c] [-v]                        # alias: b
 gnb clean OUTDIR [-v]                                    # alias: c
-gnb package list|fetch|clean|remove ...               # alias: p
+gnb package list|fetch|clean|remove ... [-b DIR]      # alias: p
 ```
 
 All commands support `--help`; the top-level entry supports `--version`.
@@ -28,9 +28,9 @@ All commands support `--help`; the top-level entry supports `--version`.
 - `gnb config OUTDIR` plans, fetches every package source into the cache (dependencies first; `-x` names a proxy, default `$GNB_URL_PROXY`; `-j N` connections per download, default 8), configures each package and runs `gn gen`. `-b DIR` is the project directory (default: the current one), `-p FILE` the profile. `--skip` fetches nothing (sources must already be cached). The package cache is what the project's `gnb.toml` names with `cache`, a path relative to that file; `~/.gnb` when it says nothing. An entry the cache lacks is looked up in `~/.gnb` before anything is downloaded, and used in place.
 - `gnb build OUTDIR` builds. `-j N` jobs; `-c` plans again from the recorded arguments and reconfigures first; without `-c` the inputs must be unchanged since `config`.
 - `gnb clean OUTDIR` removes build products, keeping the configuration.
-- `gnb package ...` manages the package cache named by the `gnb.toml` in the current directory (`cache`; `~/.gnb` when it says nothing); `list`, `clean` and `remove` act on that one cache only. `fetch NAME [VERSION] --repos DIR_OR_URL ...` takes the recipe repositories only from `--repos`, and, like a build, uses what `~/.gnb` already holds. `clean`/`remove` need an exact version or `--all`, never a constraint: `clean` deletes extracted sources and keeps downloads, `remove` deletes downloads and keeps sources.
+- `gnb package ...` manages one project's own package cache: the one its `gnb.toml` names with `cache` (`-b DIR` picks the project, default the current directory). It never acts on the global `~/.gnb`: a project whose `gnb.toml` names no `cache`, or a directory with no `gnb.toml`, is refused rather than guessed at. `list`, `clean` and `remove` act on that one cache only. `fetch NAME [VERSION] --repos DIR_OR_URL ...` takes the recipe repositories only from `--repos`, and, like a build, uses what `~/.gnb` already holds. `clean`/`remove` need an exact version or `--all`, never a constraint: `clean` deletes extracted sources and keeps downloads, `remove` deletes downloads and keeps sources.
 
-Downloads are never retried: a failed download is an error at once. Partial files of resumable tools are kept, so running the command again continues them; time out on stalls, never on total time. Downloads stall-check through each tool's own idle timeout (`curl --speed-limit/--speed-time`, aria2c `--lowest-speed-limit`, wget `--read-timeout`), so a large package on a slow link still finishes. `GNB_DOWNLOADER=<name>` forces one downloader (axel only this way: it retries forever once a transfer has started, so it is never chosen automatically).
+Downloads are never retried: a failed download is an error at once. Two commands that fetch the same package into one cache take turns (a lock per entry under the cache's `.locks`), so the second finds it published instead of failing. Partial files of resumable tools are kept, so running the command again continues them; time out on stalls, never on total time. Downloads stall-check through each tool's own idle timeout (`curl --speed-limit/--speed-time`, aria2c `--lowest-speed-limit`, wget `--read-timeout`), so a large package on a slow link still finishes. `GNB_DOWNLOADER=<name>` forces one downloader (axel only this way: it retries forever once a transfer has started, so it is never chosen automatically).
 
 Errors are printed as `gnb: error: <message>` on stderr with exit code 2; Ctrl+C exits 130. Results go to stdout, everything else to stderr. Every stage of a command is one line (`configuring X (cmake) ✓`) with a spinner on a terminal, colored by phase (fetching blue, configuring magenta, building cyan, cleaning yellow; `NO_COLOR` turns colors off); the tools' own output is captured and printed on failure (a ninja failure from its first `FAILED:` line on). With `-v` commands and live tool output are shown. The final project build always shows ninja's own output.
 
@@ -241,6 +241,7 @@ Only GN needs the `style`: `gnbuild/backends/gn/templates/styles/<style>.gni` kn
   downloads/<pkg>/<version>/<sha256>.<ext>   # downloaded archives (.part while downloading)
   packages/<pkg>/<version>/         # extracted or checked-out source
   repos/<sha256(url)>/              # cloned remote recipe repositories
+  .locks/<sha256(entry)>            # one per entry being fetched; the lock file stays
 ```
 
 Only complete content with a matching identity is reused; an identity conflict at the same version is an error asking you to delete the cache entry. Archive members are validated against symlink escapes and path traversal before extraction; repositories are cloned once at HEAD and cached by URL.
