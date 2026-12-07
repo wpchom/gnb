@@ -1,6 +1,6 @@
 name = "arm_fw"
-repos = ["packages"]
-cache = ".gnb"
+repos = ["../../packages"]
+cache = "../../.gnb"
 
 [versions.default.deps.mylib]
 version = "1.0.0"

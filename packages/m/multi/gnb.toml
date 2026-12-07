@@ -2,7 +2,7 @@ name = "multi"
 kind = "source"
 
 [versions.default]
-url = "../../../third_party/multi"
+url = "."
 entry = "CMakeLists.txt"
 
 [versions.default.exports]

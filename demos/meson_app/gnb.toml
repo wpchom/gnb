@@ -1,5 +1,6 @@
 name = "meson_app"
-repos = ["packages"]
+repos = ["../../packages"]
+cache = "../../.gnb"
 
 [versions.default.deps.mesonlib]
 version = "1.0.0"

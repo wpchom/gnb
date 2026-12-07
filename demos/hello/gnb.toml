@@ -1,4 +1,5 @@
 name = "hello"
 version = "0.0.1"
+cache = "../../.gnb"
 
 [versions.default]

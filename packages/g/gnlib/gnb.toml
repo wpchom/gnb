@@ -2,7 +2,7 @@ name = "gnlib"
 kind = "source"
 
 [versions.default]
-url = "../../../third_party/gnlib"
+url = "."
 entry = "BUILD.gn"
 
 [versions.default.exports]

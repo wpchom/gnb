@@ -1468,7 +1468,7 @@ class TestPackageGni:
         assert code == 2 and "Unable to load" in err and "conv.gni" in err
 
 
-LVGL_DEMO = Path(__file__).resolve().parents[2] / "demos" / "lvgl_sdl" / "packages" / "l" / "lvgl"
+LVGL_DEMO = Path(__file__).resolve().parents[2] / "packages" / "l" / "lvgl"
 LVGL_FILES = (
     "lvgl_image.gni", "lvgl_font.gni", "lvgl_image.py", "lvgl_font.py", "lvconf.py",
 )

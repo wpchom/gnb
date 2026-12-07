@@ -252,14 +252,18 @@ Known placeholders: `${project_dir}`, `${pkgdir}`, `${srcdir}` and `${version}`,
 
 ## Demos
 
-Only in the source repository (not in the wheel or the source distribution); run them from the repository root.
+Only in the source repository (not in the wheel or the source distribution); run them from the
+repository root. Their recipes all live in the repository's `packages/` tree, which each demo
+names with `repos = ["../../packages"]`, and they share the repository's `.gnb` package cache
+(`cache = "../../.gnb"`), so the toolchain and LVGL are fetched once for all of them.
 
 - `demos/hello`: pure local build, no packages — `gnb config outdir -b demos/hello`, then `gnb build outdir`.
 - `demos/pkg_app`: GN-native (`gnlib`) and CMake (`multi`, selective `deps = ["a"]`) packages mixed.
 - `demos/meson_app`: meson package with a recipe `exports` table and a package option.
 - `demos/host_app`: CMake package with a configure-time generated header (the exported include directories cover the build directory).
 - `demos/arm_fw`: firmware lib using a CMake package; `-p demos/arm_fw/profiles/arm.toml` cross-builds it for bare-metal ARM with Arm's GCC toolchain package.
-- `demos/lvgl_sdl`: real LVGL 9.6.0 acceptance demo (507-target scale). `-p demos/lvgl_sdl/profiles/debug.toml` builds the native SDL2 app (needs cmake and SDL2 dev files); `-p demos/lvgl_sdl/profiles/html.toml` builds one `lvgl_demo.html` with Emscripten. Its `lvgl` recipe ships `lvgl_image`/`lvgl_font` templates (images and fonts turned into LVGL C files) that any project with an lvgl package can copy.
+- `demos/lvgl_sdl`: real LVGL 9.6.0 acceptance demo (507-target scale). `-p demos/lvgl_sdl/profiles/debug.toml` builds the native SDL2 app (needs cmake and SDL2 dev files); `-p demos/lvgl_sdl/profiles/html.toml` builds one `lvgl_demo.html` with Emscripten. Its recipe (`packages/l/lvgl`) ships `lvgl_image`/`lvgl_font` templates (images and fonts turned
+into LVGL C files).
 
 ## Known limitations
 

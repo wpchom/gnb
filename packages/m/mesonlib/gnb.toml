@@ -2,7 +2,7 @@ name = "mesonlib"
 kind = "source"
 
 [versions.default]
-url = "../../../third_party/mesonlib"
+url = "."
 entry = "meson.build"
 
 # meson cannot say which flags are public, so the recipe does

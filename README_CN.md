@@ -245,14 +245,16 @@ sysroot = "arm-none-eabi"   # 可选
 
 ## Demo
 
-只在源码仓库（wheel 与源码发行包不含）；在仓库根运行。
+只在源码仓库（wheel 与源码发行包不含）；在仓库根运行。全部 demo 的配方都在仓库根部的
+`packages/` 下，每个 demo 以 `repos = ["../../packages"]` 指向它；它们共用仓库根的 `.gnb`
+包缓存（`cache = "../../.gnb"`），工具链与 LVGL 只取一次。
 
 - `demos/hello`：纯本地构建、无包——`gnb config outdir -b demos/hello`，然后 `gnb build outdir`。
 - `demos/pkg_app`：GN 原生（`gnlib`）与 CMake（`multi`、选择性 `deps = ["a"]`）包混合。
 - `demos/meson_app`：带配方 `exports` 表与包 option 的 meson 包。
 - `demos/host_app`：含 configure 时生成头文件的 CMake 包（导出的头文件目录覆盖构建目录）。
 - `demos/arm_fw`：使用 CMake 包的固件库；`-p demos/arm_fw/profiles/arm.toml` 用 Arm 的 GCC 工具链包交叉构建裸机 ARM。
-- `demos/lvgl_sdl`：真实 LVGL 9.6.0 验收 demo（507 目标规模）。`-p demos/lvgl_sdl/profiles/debug.toml` 构建本机 SDL2 应用（需要 cmake 与 SDL2 开发文件）；`-p demos/lvgl_sdl/profiles/html.toml` 用 Emscripten 构建单个 `lvgl_demo.html`。其 `lvgl` 配方带 `lvgl_image`/`lvgl_font` 模板（图片与字体转成 LVGL C 文件），任何带 lvgl 包的工程都可复制。
+- `demos/lvgl_sdl`：真实 LVGL 9.6.0 验收 demo（507 目标规模）。`-p demos/lvgl_sdl/profiles/debug.toml` 构建本机 SDL2 应用（需要 cmake 与 SDL2 开发文件）；`-p demos/lvgl_sdl/profiles/html.toml` 用 Emscripten 构建单个 `lvgl_demo.html`。其配方（`packages/l/lvgl`）带 `lvgl_image`/`lvgl_font` 模板（图片与字体转成 LVGL C 文件）。
 
 ## 已知限制
 
