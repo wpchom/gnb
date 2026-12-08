@@ -962,6 +962,46 @@ class TestGNPackage:
         build(capsys, work / "out")  # would be "multiple definition" otherwise
         assert program(work / "out") == "3"
 
+    def test_an_archive_absorbs_only_what_it_carries_itself(self, capsys, work):
+        """A `complete_static_lib` merges its dependencies' objects; a plain archive does not.
+        A package may build both, and the plain one must keep its own link deps even when the
+        complete one happens to carry the same objects."""
+        root = write_project(work / "app", "[versions.default.deps.star]\n")
+        write_files(root / "third_party" / "star", {
+            "BUILD.gn": (
+                'config("star_public") { include_dirs = [ "include" ] }\n'
+                'source_set("core") { sources = [ "core.c" ]\n'
+                '  public_configs = [ ":star_public" ]\n}\n'
+                'static_library("side") { sources = [ "side.c" ]\n'
+                '  deps = [ ":core" ]\n  public_configs = [ ":star_public" ]\n}\n'
+                'static_library("full") {\n  complete_static_lib = true\n'
+                '  deps = [ ":core" ]\n}\n'
+            ),
+            "include/star.h": "int side_value(void);\n",
+            "core.c": "int core_value(void) { return 4; }\n",
+            "side.c": (
+                "int core_value(void);\nint side_value(void) { return core_value() + 1; }\n"
+            ),
+        })
+        write_recipe(root / "packages", "star", {"1.0.0": ""},
+                     url=str(root / "third_party" / "star"),
+                     extra='[versions.default.exports]\nlibs = ["side"]\n')
+        write_files(root, {
+            "main.c": (
+                '#include <stdio.h>\n#include "star.h"\n'
+                'int main(void) { printf("%d\\n", side_value()); return 0; }\n'
+            ),
+            "BUILD.gn": 'gnb_package("star") {}\n\nexecutable("app") {\n'
+                        '  sources = [ "main.c" ]\n  deps = [ ":star" ]\n}\n',
+        })
+        code, _, err = gnb(capsys, "config", "out", "-b", root)
+        assert code == 0, err
+        registered = (work / "out" / "packages" / "star" / "BUILD.gn").read_text()
+        group = registered[registered.index('group("side") {'):]
+        assert '":core"' in group.split("\n}")[0]  # a plain archive carries no objects
+        build(capsys, work / "out")  # "undefined reference to core_value" otherwise
+        assert program(work / "out") == "5"
+
     def test_a_package_dropped_from_the_plan_is_unregistered(self, capsys, work):
         """Its `BUILD.gn` and `.cps` would otherwise keep answering `gnb_package` and
         `gnb_whole_config`, and the project would keep linking a library it no longer has."""
