@@ -193,7 +193,12 @@ class Plan:
 
     @classmethod
     def load(cls, outdir: Path) -> "Plan":
-        """Read <out>/build.json, as written by `gnb config`."""
+        """Read `<out>/build.json`, as written by `gnb config`.
+
+        One written by another gnb shape is refused like a corrupt one, with the command
+        that fixes it: a newer gnb does not read an older plan (README: no backward
+        compatibility), and the fields a plan must now have are what says so.
+        """
         path = Path(outdir).resolve() / PLAN_FILE
         try:
             plan = _read_plan(path)
@@ -320,15 +325,20 @@ class Plan:
         return moved
 
     def write(self) -> Path:
-        """Atomically publish the plan (mode 0600); refuse foreign or corrupt files."""
+        """Atomically publish the plan (mode 0600); refuse foreign or corrupt files.
+
+        The file already there is only asked which project it belongs to: a plan written by
+        another gnb shape is upgraded in place (its own fields are not read), while one that
+        is not a plan at all, or names another output directory, is never overwritten.
+        """
         path, outdir = self.path, Path(self.project.builddir)
         text = self.dumps()
         try:
-            saved = _read_plan(path)
-            if saved is not None:
-                if (saved.project.root, saved.project.builddir) != (self.project.root, self.project.builddir):
+            identity = _plan_identity(path)
+            if identity is not None:
+                if identity != (self.project.root, self.project.builddir):
                     raise GnbError(f"{outdir} belongs to another project or output directory")
-                if saved.dumps() == text:
+                if path.read_text(encoding="utf-8") == text:
                     path.chmod(0o600)
                     return path
             utils.ensure_ignored_dir(outdir)
@@ -338,16 +348,52 @@ class Plan:
         return path
 
 
-def _read_plan(path: Path) -> Plan | None:
-    """The validated plan at `path`, or None if absent; links are refused."""
+def _refuse_links(path: Path) -> bool:
+    """True when `path` holds a plan to read; links are refused (a shared file is not ours)."""
     if path.is_symlink():
         raise GnbError(f"refusing symlink configuration: {path}")
     if not path.exists():
-        return None
+        return False
     if path.stat().st_nlink > 1:
         raise GnbError(f"refusing hard link configuration: {path}")
+    return True
+
+
+def _decode(path: Path) -> object:
+    """The JSON at `path`: a file that is not JSON is refused as corrupt."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
     except ValueError as error:
         raise GnbError(f"invalid generated configuration {path}: {error}") from error
-    return Plan.from_json(data, path)
+
+
+def _plan_identity(path: Path) -> tuple[str, str] | None:
+    """The `(project root, build directory)` a plan at `path` claims, None if absent.
+
+    That pair is all a plan says about *which* output directory it belongs to, so it is
+    what decides whether another plan may replace it — a plan whose fields this gnb does
+    not know can still be recognized as this directory's and upgraded. A plan older than
+    the `builddir` field is at its build directory by construction.
+    """
+    if not _refuse_links(path):
+        return None
+    data = _decode(path)
+    project = data.get("project") if isinstance(data, dict) else None
+    if not isinstance(project, dict) or not isinstance(project.get("root"), str):
+        raise GnbError(f"invalid generated configuration: {path}")
+    # a plan sits in its own build directory, and always said which project it is for
+    builddir = project.get("builddir")
+    if builddir is not None and not isinstance(builddir, str):
+        raise GnbError(f"invalid generated configuration: {path}")
+    return project["root"], builddir or str(path.parent.resolve())
+
+
+def _read_plan(path: Path) -> Plan | None:
+    """The validated plan at `path`, or None if absent; links are refused."""
+    if not _refuse_links(path):
+        return None
+    data = _decode(path)
+    try:
+        return Plan.from_json(data, path)
+    except GnbError as error:
+        raise GnbError(f"{error}; run `gnb config` to write this gnb's plan again") from error

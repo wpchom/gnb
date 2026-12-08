@@ -335,6 +335,33 @@ class TestWriteAndLoad:
         with pytest.raises(GnbError, match="run `gnb config` first"):
             Plan.load(tmp_path)
 
+    def test_a_plan_of_another_gnb_shape_says_how_to_get_one(self, plan):
+        """A plan written before a field existed cannot be read: say so, and name the
+        command that writes this gnb's plan, instead of the bare field error."""
+        path = plan.write()
+        data = json.loads(path.read_text())
+        data["profile"]["toolchain"].pop("whole_archive")
+        path.write_text(json.dumps(data))
+        with pytest.raises(GnbError) as caught:
+            Plan.load(path.parent)
+        assert "invalid generated profile" in str(caught.value)
+        assert "run `gnb config`" in str(caught.value)
+
+    def test_a_plan_of_another_gnb_shape_is_upgraded_by_config(self, plan):
+        """`gnb config` on an output directory of an older gnb replaces its plan: which
+        project the directory belongs to is all that decides, and that pair is in every
+        shape of the file."""
+        path = plan.write()
+        data = json.loads(path.read_text())
+        data["schema"] = 2
+        data["profile"]["toolchain"].pop("whole_archive")
+        path.write_text(json.dumps(data))
+        with pytest.raises(GnbError):
+            Plan.load(path.parent)  # building from it says to run `gnb config`
+        plan.write()
+        assert "schema" not in json.loads(path.read_text())
+        assert Plan.load(path.parent).order == plan.order
+
     def test_corrupt_file_is_never_overwritten(self, plan):
         path = plan.write()
         path.write_text("{not json")
