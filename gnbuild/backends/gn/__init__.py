@@ -99,6 +99,11 @@ class GNBackend(ExternalBackend):
                 "cxx": toolchain.cxx, "ar": toolchain.ar, "prefix": toolchain.prefix,
                 "sysroot": toolchain.sysroot,
             }, "toolchain", "    "),
+            # the linker's own whole-archive spelling, where the toolchain names one
+            *([f"    whole_archive = {{", *(
+                f"      {part} = {gntext.literal(flags)}"
+                for part, flags in toolchain.whole_archive.items()
+            ), "    }"] if toolchain.whole_archive else []),
             "  }",
             "  gnb_cc_configs = {",
             *([gntext.assignments(configs, "configs", "    ")] if configs else []),
@@ -168,10 +173,18 @@ class GNBackend(ExternalBackend):
         target itself compiles with) stays inside the package. A file in those configs
         (`//lib/libx.a`) is linked by path, a `-l` switch as it is. A `source_set` has no
         archive, so its object files are what a consumer links.
+
+        Only the package's own configs are read: GN merges the `public_configs` of a
+        dependency into the target, and a `gnb_package` dependency is another package's
+        registration (an absolute label, its own as `//x`). Its archives would then be
+        this package's files — declared as outputs here and linked a second time — and
+        its requirements reach the consumer through the registration's `default` group.
         """
         fields: dict[str, list[str]] = {key: [] for key in CONFIG_FIELDS}
         libs: list[str] = []
         for config in found.get("public_configs") or []:
+            if not config.startswith("//"):
+                continue
             values = self._config_values(node, root, config)
             for key in CONFIG_FIELDS:
                 fields[key] += [item for item in values.get(key, []) if item not in fields[key]]

@@ -14,7 +14,6 @@ from .nodes import PackageNode, ProfileNode, ProjectNode
 from .solver import Solver
 from .toolchain import Toolchain
 
-PLAN_SCHEMA = 1
 PLAN_FILE = "build.json"
 
 # compiler launchers tried, in order, when a profile omits `launcher`
@@ -238,9 +237,14 @@ class Plan:
 
     @classmethod
     def from_json(cls, data: object, path: Path) -> "Plan":
-        """Validate decoded build.json; malformed or foreign data raises GnbError."""
-        schema = data.get("schema") if isinstance(data, dict) else None
-        if type(schema) is not int or schema != PLAN_SCHEMA:
+        """Validate decoded build.json; malformed or foreign data raises GnbError.
+
+        There is no version field: every node below requires each of its fields, present
+        and of its type (`_Node.from_json`), so a plan written by another gnb shape fails
+        here by what it lacks. A field that merely changed meaning would not — that is a
+        change to say out loud, not to version.
+        """
+        if not isinstance(data, dict):
             raise GnbError(f"invalid generated configuration: {path}")
         for key, kind in (
             ("cache", str), ("profile", dict), ("project", dict), ("packages", dict),
@@ -278,7 +282,7 @@ class Plan:
         )
 
     def to_json(self) -> dict:
-        return {"schema": PLAN_SCHEMA, **asdict(self)}
+        return asdict(self)
 
     def dumps(self) -> str:
         try:

@@ -69,7 +69,7 @@ executable("app") {
 }
 ```
 
-它查的表是 `gnb_pkg_archives`，每次 `gn gen` 由一次 `exec_script` 从各包的 `.cps` 文件现查（每个静态库，所以无论该包是否导出它都在表里）；链接器拼写留在 toolchain style 的 `gnb_style_whole` 里（gcc 是 `-Wl,--push-state,--whole-archive` … `-Wl,--pop-state`，Apple ld 是每个归档前一个 `-Wl,-force_load`）。一个 `gnb_whole_config` 里重复点名的库只整链一次；从两个不同 config 点名同一库会整链两次（构造函数跑两次、符号冲突）。
+它查的表是 `gnb_pkg_archives`，每次 `gn gen` 由一次 `exec_script` 从各包的 `.cps` 文件现查（每个静态库，所以无论该包是否导出它都在表里）；链接器拼写留在 toolchain style 的 `gnb_style_whole` 里（gcc 是 `-Wl,--whole-archive` … `-Wl,--no-whole-archive`，Apple ld 是每个归档前一个 `-Wl,-force_load`）。一个 `gnb_whole_config` 里重复点名的库只整链一次；从两个不同 config 点名同一库会整链两次（构造函数跑两次、符号冲突）。
 
 ### 交叉构建
 
@@ -213,9 +213,17 @@ cc = "gcc"
 cxx = "g++"
 ar = "ar"
 sysroot = "arm-none-eabi"   # 可选
+
+# 只有当链接器的整链拼写与 style 不同时才写（Apple ld、MSVC）：
+# [whole_archive]
+# begin = ["-Wl,-force_load"]      # 有括号形式的链接器
+# each = []                        # 没有的话就是每个归档前一个 flag
+# end = []
 ```
 
-只有 GN 需要 `style`：`gnbuild/backends/gn/templates/styles/<style>.gni` 认得编译器的命令行与文件命名。内置样式：`gcc`（GCC、clang、Emscripten、GNU ld 或 lld）与 `darwin`（Apple ld 的 clang）；别的编译器家族（MSVC、IAR）就是另一个样式文件。
+只有 GN 需要 `style`：`gnbuild/backends/gn/templates/styles/<style>.gni` 认得编译器的命令行与文件命名。内置样式：`gcc` 与 `darwin`（Apple ld 的 clang）；别的编译器家族（MSVC、IAR）就是另一个样式文件。
+
+`gcc` 样式服务于 GCC/clang/Emscripten。`--whole-archive` … `--no-whole-archive` 就是 GCC 自己的拼写，它背后的链接器（GNU ld、gold、lld、wasm-ld）都接受，所以一个样式足够。链接器与样式不同的工具链用 `[whole_archive]` 自行写出：`begin`，然后每个归档（链接器没有成对形式时用 `each` 放在归档前），最后 `end`。Apple ld 是每个归档前一个 `-force_load`，MSVC `link` 是 `/WHOLEARCHIVE`。
 
 ## 输出与缓存布局
 

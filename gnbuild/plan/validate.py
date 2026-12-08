@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .. import GnbError, utils
 from . import target as platform_target
-from .toolchain import Toolchain
+from .toolchain import WHOLE_ARCHIVE_PARTS, Toolchain
 
 # option keys (cmake -D / GN args): identifiers, uppercase allowed
 _OPTION_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
@@ -69,11 +69,25 @@ def version_platforms(path: Path, where: str, value: object) -> dict:
 
 
 def toolchain(path: Path | str, where: str, value: object) -> dict:
-    """A toolchain table: only known keys, all strings."""
+    """A toolchain table: only known keys; the tools and the style are strings, the
+    `[whole_archive]` spelling a table of flag lists."""
     table_fields(path, where, value, set(Toolchain.table_keys()))
-    for key, text in value.items():
-        if not isinstance(text, str):
+    for key, entry in value.items():
+        if key == "whole_archive":
+            whole_archive(path, f"{where}.whole_archive", entry)
+        elif not isinstance(entry, str):
             raise GnbError(f"{path}: {where} {key} must be a string")
+    return value
+
+
+def whole_archive(path: Path | str, where: str, value: object) -> dict:
+    """A linker's whole-archive spelling: `begin`, `each` and `end`, each a list of flags."""
+    table_fields(path, where, value, set(WHOLE_ARCHIVE_PARTS))
+    for part, flags in value.items():
+        if not isinstance(flags, list) or not all(
+            isinstance(flag, str) and flag for flag in flags
+        ):
+            raise GnbError(f"{path}: {where}.{part} must be a list of flags")
     return value
 
 

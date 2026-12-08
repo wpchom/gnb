@@ -15,6 +15,9 @@ from .. import GnbError, utils
 
 REQUIRED_TOOLS = ("cc", "cxx", "ar")
 _BUILTIN_STYLE_RE = re.compile(r"[A-Za-z0-9_]+")
+# the parts of a linker's whole-archive spelling a toolchain may set; each is a list of
+# linker flags, in the order `gnb_whole_config` puts them (see `gnb_style_whole`)
+WHOLE_ARCHIVE_PARTS = ("begin", "each", "end")
 
 
 @dataclass(frozen=True)
@@ -26,6 +29,10 @@ class Toolchain:
     style: str = "gcc"  # a builtin GN style name, or a path to the toolchain's own .gni
     prefix: str = ""  # put before cc, cxx and ar
     sysroot: str = ""  # an absolute directory; "" = it declares none
+    # how the real linker spells "link an archive in full": the parts it sets, each a list
+    # of flags (absent = the style's spelling). Only a linker that differs from its style
+    # needs one — Apple ld's `-force_load`, MSVC's `/WHOLEARCHIVE`.
+    whole_archive: dict[str, list[str]] | None = None
 
     @property
     def package(self) -> str:
@@ -62,17 +69,25 @@ class Toolchain:
         missing = [key for key in REQUIRED_TOOLS if not table.get(key)]
         if missing:
             raise GnbError(f"toolchain {name}: a toolchain needs {', '.join(missing)}")
+        _check_whole_archive(table.get("whole_archive"), f"toolchain {name}")
         return cls(name, **table)
 
     @classmethod
     def from_json(cls, data: object, where: str) -> "Toolchain":
-        """The toolchain as build.json holds it: every field, all strings."""
+        """The toolchain as build.json holds it: the tools and the style as strings, the
+        whole-archive spelling as a table of flag lists (or null when it has none)."""
         expected = {field.name for field in fields(cls)}
-        if (
-            not isinstance(data, dict) or set(data) != expected
-            or not all(isinstance(value, str) for value in data.values())
-        ):
+        if not isinstance(data, dict) or set(data) != expected:
             raise GnbError(f"invalid generated {where}")
+        for key, value in data.items():
+            if key == "whole_archive":
+                continue
+            if not isinstance(value, str):
+                raise GnbError(f"invalid generated {where}")
+        try:
+            _check_whole_archive(data["whole_archive"], where)
+        except GnbError as error:
+            raise GnbError(f"invalid generated {where}") from error
         return cls(**data)
 
     def executable(self, key: str) -> str:
@@ -80,3 +95,17 @@ class Toolchain:
         where the bindirs of a package are."""
         name = self.prefix + getattr(self, key)
         return utils.find_tool(name) or name
+
+
+def _check_whole_archive(value: object, where: str) -> None:
+    """`whole_archive` is a table of the spelling's parts, each a list of flags; None is
+    "the style's default"."""
+    if value is None:
+        return
+    if not isinstance(value, dict) or set(value) - set(WHOLE_ARCHIVE_PARTS):
+        raise GnbError(
+            f"{where}: whole_archive takes {', '.join(WHOLE_ARCHIVE_PARTS)}"
+        )
+    for part, flags in value.items():
+        if not isinstance(flags, list) or not all(isinstance(flag, str) for flag in flags):
+            raise GnbError(f"{where}: whole_archive.{part} must be a list of flags")

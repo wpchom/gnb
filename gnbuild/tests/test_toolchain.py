@@ -19,6 +19,16 @@ def test_every_builtin_toolchain_is_complete_and_has_its_style(preset):
     assert (STYLES_DIR / f"{toolchain.style}.gni").is_file()
 
 
+@pytest.mark.parametrize(
+    "preset", sorted(p.stem for p in tomlparse.BUILTIN_TOOLCHAINS.glob("*.toml"))
+)
+def test_a_builtin_toolchain_takes_the_styles_whole_archive_spelling(preset):
+    """The style decides (it sees the target's os); a builtin toolchain only overrides it
+    when its linker differs from what the style assumes for that target."""
+    file = tomlparse.BUILTIN_TOOLCHAINS / f"{preset}.toml"
+    assert Toolchain.from_table(preset, tomlparse.load_toolchain(file)).whole_archive is None
+
+
 class TestToolchain:
     def test_a_table_gets_the_defaults_for_what_it_leaves_out(self):
         toolchain = Toolchain.from_table("t", {"cc": "a", "cxx": "b", "ar": "c"})
@@ -36,8 +46,27 @@ class TestToolchain:
         with pytest.raises(GnbError, match=f"toolchain t: a toolchain needs {missing}"):
             Toolchain.from_table("t", table)
 
+    @pytest.mark.parametrize(
+        "table",
+        [
+            {"whole_archive": {"begin": "-Wl,--whole-archive"}},
+            {"whole_archive": {"begin": [1]}},
+            {"whole_archive": {"middle": []}},
+            {"whole_archive": []},
+        ],
+    )
+    def test_a_whole_archive_spelling_is_begin_each_end_flag_lists(self, table):
+        with pytest.raises(GnbError):
+            Toolchain.from_table("t", {"cc": "a", "cxx": "b", "ar": "c", **table})
+        from gnbuild.plan import tomlparse as parse
+
+        with pytest.raises(GnbError):
+            parse.validate.toolchain("x.toml", "x", {"cc": "a", "cxx": "b", "ar": "c", **table})
+
     def test_the_keys_of_a_table_are_the_fields_but_the_name(self):
-        assert set(Toolchain.table_keys()) == {"style", "prefix", "cc", "cxx", "ar", "sysroot"}
+        assert set(Toolchain.table_keys()) == {
+            "style", "prefix", "cc", "cxx", "ar", "sysroot", "whole_archive",
+        }
 
     def test_the_tools_are_the_prefixed_names_found_on_path(self, tmp_path, monkeypatch):
         bin_dir = tmp_path / "bin"
@@ -51,7 +80,7 @@ class TestToolchain:
 
     def test_what_build_json_holds_is_read_back_and_checked(self):
         toolchain = Toolchain.from_table("t", TABLE)
-        data = {"name": "t", "style": "gcc", "sysroot": "", **TABLE}
+        data = {"name": "t", "style": "gcc", "sysroot": "", "whole_archive": None, **TABLE}
         assert Toolchain.from_json(data, "x") == toolchain
         without_ar = {k: v for k, v in data.items() if k != "ar"}
         for bad in ({**data, "cc": 1}, {**data, "bogus": "x"}, without_ar, "gcc"):

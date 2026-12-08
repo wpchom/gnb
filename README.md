@@ -75,7 +75,7 @@ executable("app") {
 The table it reads is `gnb_pkg_archives`, which one `exec_script` call per `gn gen`
 builds from the packages' `.cps` files (every static library, so one exists whether or not
 the package exports it); the linker spelling stays in the toolchain style (`gnb_style_whole`: gcc is
-`-Wl,--push-state,--whole-archive` … `-Wl,--pop-state`, Apple ld is `-Wl,-force_load` per
+`-Wl,--whole-archive` … `-Wl,--no-whole-archive`, Apple ld is `-Wl,-force_load` per
 archive). One `gnb_whole_config` links a library named twice once; naming it from two
 configs links it twice (constructors run twice, symbols clash).
 
@@ -220,9 +220,17 @@ cc = "gcc"
 cxx = "g++"
 ar = "ar"
 sysroot = "arm-none-eabi"   # optional
+
+# only when the linker spells whole-archive differently from the style (Apple ld, MSVC):
+# [whole_archive]
+# begin = ["-Wl,-force_load"]      # a linker with a bracket form
+# each = []                        # or one flag per archive instead of begin/end
+# end = []
 ```
 
-Only GN needs the `style`: `gnbuild/backends/gn/templates/styles/<style>.gni` knows the compiler's command lines and how it names files. Built-in styles are `gcc` (GCC, clang, Emscripten, GNU ld or lld) and `darwin` (clang with Apple ld); another compiler family (MSVC, IAR) is another style file.
+Only GN needs the `style`: `gnbuild/backends/gn/templates/styles/<style>.gni` knows the compiler's command lines and how it names files. Built-in styles are `gcc` and `darwin` (clang with Apple ld); another compiler family (MSVC, IAR) is another style file.
+
+The `gcc` style serves GCC, clang and Emscripten. `--whole-archive` … `--no-whole-archive` is GCC's own spelling, and every linker it reaches (GNU ld, gold, lld, wasm-ld) takes it, so one style covers them all. A toolchain whose linker differs from its style spells it out with `[whole_archive]`: `begin`, then every archive (`each` before it, for a linker without a bracket form), then `end`. Apple ld is `-force_load` per archive, MSVC `link` is `/WHOLEARCHIVE`.
 
 ## Output and cache layout
 

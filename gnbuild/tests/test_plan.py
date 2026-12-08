@@ -366,9 +366,6 @@ def mutated(plan, change):
 @pytest.mark.parametrize(
     "change",
     [
-        lambda d: d.update(schema=2),
-        lambda d: d.update(schema=True),  # True == 1 in Python
-        lambda d: d.pop("schema"),
         lambda d: d.update(cache=3),
         lambda d: d["profile"].pop("launcher"),
         lambda d: d["profile"].pop("toolchain"),

@@ -57,6 +57,11 @@ def build(capsys, out):
     return err
 
 
+def link_of(work):
+    """The link line gnb generated for `app` in `work/out`."""
+    return (work / "out" / "obj" / "app.ninja").read_text()
+
+
 @needs_cmake
 class TestCMake:
     def test_the_package_is_built_and_only_public_requirements_reach_the_consumer(
@@ -962,6 +967,71 @@ class TestGNPackage:
         build(capsys, work / "out")  # would be "multiple definition" otherwise
         assert program(work / "out") == "3"
 
+    def test_a_target_does_not_publish_what_a_package_dependency_published(
+        self, capsys, work
+    ):
+        """`public_deps = [ ":star" ]` on a target merges the dependency's public configs
+        into it, and the dependency here is another package's registration. Those are the
+        registration's requirements, not this package's: declared as this package's
+        outputs they were hardlinked into its build directory and linked beside the real
+        archives — the same objects twice, from two paths."""
+        root = write_project(work / "app", "[versions.default.deps.mesh]\n")
+        write_files(root / "third_party" / "star", {
+            "BUILD.gn": (
+                'config("star_public") { include_dirs = [ "include" ] }\n'
+                'static_library("star") { sources = [ "star.c" ]\n'
+                '  public_configs = [ ":star_public" ]\n}\n'
+            ),
+            "include/star.h": "int star_level(void);\n",
+            "star.c": "int star_level(void) { return 1; }\n",
+        })
+        write_files(root / "third_party" / "mesh", {
+            "BUILD.gn": (
+                'gnb_package("star") {}\n'
+                'config("mesh_public") { include_dirs = [ "." ] }\n'
+                'source_set("mesh") { sources = [ "mesh.c" ]\n'
+                '  public_deps = [ ":star" ]\n  public_configs = [ ":mesh_public" ]\n}\n'
+                'static_library("libmesh") { deps = [ ":mesh" ]\n'
+                '  public_configs = [ ":mesh_public" ]\n}\n'
+            ),
+            "mesh.h": "int mesh_value(void);\n",
+            "mesh.c": (
+                '#include "star.h"\nint mesh_value(void) { return star_level() + 1; }\n'
+            ),
+        })
+        write_recipe(root / "packages", "star", {"1.0.0": ""},
+                     url=str(root / "third_party" / "star"),
+                     extra='[versions.default.exports]\nlibs = ["star"]\n')
+        recipe = write_recipe(root / "packages", "mesh", {"1.0.0": ""},
+                              url=str(root / "third_party" / "mesh"),
+                              extra='[versions.default.exports]\nlibs = ["libmesh"]\n')
+        recipe = recipe / "gnb.toml"
+        recipe.write_text(
+            recipe.read_text() + '[versions."1.0.0".deps.star]\nversion = "1.0.0"\n'
+        )
+        write_files(root, {
+            "main.c": (
+                '#include <stdio.h>\n#include "mesh.h"\n'
+                'int main(void) { printf("%d\\n", mesh_value()); return 0; }\n'
+            ),
+            "BUILD.gn": 'gnb_package("mesh") {}\n\nexecutable("app") {\n'
+                        '  sources = [ "main.c" ]\n  deps = [ ":mesh" ]\n}\n',
+        })
+        assert gnb(capsys, "config", "out", "-b", root)[0] == 0
+        registered = (work / "out" / "packages" / "mesh" / "BUILD.gn").read_text()
+        # the dependency's files are not this package's outputs, and its requirements
+        # are not this package's configs
+        assert "packages/mesh/build/packages/" not in registered
+        assert str(root / "third_party" / "star" / "include") not in registered
+        link = link_of(work)
+        libs = next(
+            line for line in link.splitlines() if line.startswith("  libs = ")
+        )
+        assert libs.count("libstar.a") == 1 and libs.count("libmesh.a") == 1
+        assert "build/packages/" not in link  # no other package's nested copies
+        build(capsys, work / "out")
+        assert program(work / "out") == "2"
+
     def test_an_archive_absorbs_only_what_it_carries_itself(self, capsys, work):
         """A `complete_static_lib` merges its dependencies' objects; a plain archive does not.
         A package may build both, and the plain one must keep its own link deps even when the
@@ -1445,16 +1515,34 @@ class TestDarwinStyle:
 
     def test_the_whole_archive_spelling_of_this_style_is_force_load(self, capsys, work):
         root, profile = self.project(work)
-        build_gn = root / "BUILD.gn"
-        build_gn.write_text(
+        self.whole(root, profile, capsys, work)
+        assert "-Wl,-force_load" in link_of(work) and "--whole-archive" not in link_of(work)
+
+    def test_a_toolchain_overrides_the_styles_whole_archive_spelling(self, capsys, work):
+        """One style serves many linkers: the toolchain says how its own linker spells
+        whole-archive, and only that archive is wrapped in it."""
+        root, profile = self.project(work)
+        toolchain = work / "clang-darwin.toml"
+        toolchain.write_text(
+            'cc = "clang"\ncxx = "clang++"\nar = "ar"\nstyle = "darwin"\n'
+            '[whole_archive]\nbegin = ["-Wl,--whole-archive"]\neach = []\n'
+            'end = ["-Wl,--no-whole-archive"]\n'
+        )
+        self.whole(root, profile, capsys, work)
+        link = link_of(work)
+        assert "-Wl,--whole-archive" in link and "-Wl,--no-whole-archive" in link
+        assert "-Wl,-force_load" not in link  # the style's spelling gave way
+
+    @staticmethod
+    def whole(root, profile, capsys, work):
+        """A project using one GN package, linking it in full."""
+        (root / "BUILD.gn").write_text(
             'gnb_package("x") {}\n\n'
             'gnb_whole_config("whole") { libs = [ "x:x" ] }\n\n'
             'executable("app") {\n  sources = [ "main.c" ]\n'
             '  deps = [ ":x" ]\n  configs += [ ":whole" ]\n}\n'
         )
         assert gnb(capsys, "config", "out", "-b", root, "-p", profile)[0] == 0
-        link = (work / "out" / "obj" / "app.ninja").read_text()
-        assert "-Wl,-force_load" in link and "--whole-archive" not in link
 
     def test_a_style_the_toolchain_file_ships_is_used(self, capsys, work):
         # a plain name is a builtin style; a path is the toolchain file's own .gni

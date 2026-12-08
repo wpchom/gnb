@@ -87,6 +87,33 @@ template("gnb_whole_config") {
       _libs += [ _lib ]
     }
   }
+  # the style's spelling, unless the toolchain names its own: the real linker decides,
+  # and one style serves several (GNU ld, lld, wasm-ld)
+  _whole = gnb_style_whole
+  if (defined(gnb_cc_toolchain.whole_archive)) {
+    _set = gnb_cc_toolchain.whole_archive
+    _begin = gnb_style_whole.begin
+    _each = gnb_style_whole.each
+    _end = gnb_style_whole.end
+    if (defined(_set.begin)) {
+      _begin = []
+      _begin = _set.begin
+    }
+    if (defined(_set.each)) {
+      _each = []
+      _each = _set.each
+    }
+    if (defined(_set.end)) {
+      _end = []
+      _end = _set.end
+    }
+    _whole = {}
+    _whole = {
+      begin = _begin
+      each = _each
+      end = _end
+    }
+  }
   _configs = []
   foreach(_lib, _libs) {
     _id = string_replace(string_replace(string_replace(_lib, ":", "__"), ".", "_"), "-", "_")
@@ -97,9 +124,9 @@ template("gnb_whole_config") {
              "gnb_whole_config: no static library '${_lib}'; run `gnb config` again")
       _flags = []
       foreach(_hit, _hits) {
-        _flags += gnb_style_whole.each + [ string_replace(_hit, "${_lib}=", "") ]
+        _flags += _whole.each + [ string_replace(_hit, "${_lib}=", "") ]
       }
-      ldflags = gnb_style_whole.begin + _flags + gnb_style_whole.end
+      ldflags = _whole.begin + _flags + _whole.end
     }
   }
   config(target_name) {

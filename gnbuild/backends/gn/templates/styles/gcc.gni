@@ -8,10 +8,14 @@
 # How this linker says "link an archive in full, whether or not it is referenced":
 # `begin`, then every archive (`each` before it, for linkers without a bracket form),
 # then `end` — the shape `gnb_whole_config` wraps every archive with.
+#
+# GCC's spelling is the standard one, and every linker this style serves (GNU ld, gold,
+# lld, wasm-ld) takes it. A toolchain whose linker spells it otherwise overrides any of
+# `begin`/`each`/`end` with its own [whole_archive] (see plan/toolchain.py).
 gnb_style_whole = {
-  begin = [ "-Wl,--push-state,--whole-archive" ]
+  begin = [ "-Wl,--whole-archive" ]
   each = []
-  end = [ "-Wl,--pop-state" ]
+  end = [ "-Wl,--no-whole-archive" ]
 }
 
 template("gnb_toolchain") {
