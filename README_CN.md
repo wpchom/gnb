@@ -32,7 +32,7 @@ gnb package list|fetch|clean|remove ... [-b DIR]      # 别名: p
 
 下载从不重试：失败立即报错。两个命令同时把同一个包取进一份缓存时排队进行（缓存 `.locks` 下每个条目一把锁），第二个读到的就是已发布的条目，不会失败。可续传工具的部分文件保留，再次运行命令即续传；只对停滞超时、绝不限制总时长（走各工具自己的空闲超时：curl `--speed-limit/--speed-time`、aria2c `--lowest-speed-limit`、wget `--read-timeout`），慢链路上的大包仍能完成。`GNB_DOWNLOADER=<name>` 强制指定下载器（axel 只能这样用：它开传后无限重试，不会被自动选中）。
 
-错误以 `gnb: error: <message>` 输出到 stderr、退出码 2；Ctrl+C 退出码 130。结果走 stdout，其余走 stderr。命令的每个阶段一行（`configuring X (cmake) ✓`），终端上有转圈、按阶段着色（抓取蓝、配置品红、构建青、清理黄；`NO_COLOR` 关闭颜色）；子工具输出被捕获、失败时打印（ninja 失败从第一条 `FAILED:` 起）。`-v` 显示命令与实时工具输出。最后的工程构建始终显示 ninja 自己的输出。
+错误以 `gnb: error: <message>` 输出到 stderr、退出码 2；Ctrl+C 退出码 130。结果走 stdout，其余走 stderr——所以 `gnb build out > log.txt` 得到空文件（构建没有结果值）；要留日志用 `gnb build out 2> log.txt` 或 `gnb build out > log.txt 2>&1`，后者也包含子工具自己的输出。命令的每个阶段一行（`configuring X (cmake) ✓`），终端上有转圈、按阶段着色（抓取蓝、配置品红、构建青、清理黄；`NO_COLOR` 关闭颜色）；子工具输出被捕获、失败时打印（ninja 失败从第一条 `FAILED:` 起）。`-v` 显示命令与实时工具输出。最后的工程构建始终显示 ninja 自己的输出。
 
 ## 构建如何接线
 

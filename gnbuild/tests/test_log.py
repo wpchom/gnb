@@ -50,12 +50,46 @@ class TestChannels:
     def test_a_vanished_stderr_is_not_an_error(self, streams, monkeypatch):
         out, err = streams()
 
-        def gone(text, file=None, flush=False):
+        def gone(text, file=None, flush=False, end="\n"):
             raise OSError(9, "Bad file descriptor")  # what a closed fd 2 raises
 
         monkeypatch.setattr("builtins.print", gone)
         log.error("broken")  # nothing to report to, and nothing to crash on
         assert err.getvalue() == ""
+
+    def test_a_diagnostic_a_stream_cannot_take_does_not_fail_the_step(self, monkeypatch):
+        """A full disk on stderr must not turn a good build into a failure: the step's own
+        line is dropped, and the step still reports success."""
+        class Full(io.StringIO):
+            def write(self, text):
+                raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(sys, "stderr", Full())
+        with log.progress("building x"):
+            pass  # nothing raised
+
+    def test_a_result_a_stream_cannot_take_is_reported(self, monkeypatch):
+        """`> log.txt` onto a full disk must not look like success: the result is the
+        command's output, and losing it is worth an exit status."""
+        from gnbuild import GnbError
+
+        class Full(io.StringIO):
+            def write(self, text):
+                raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(sys, "stdout", Full())
+        with pytest.raises(GnbError, match="cannot write the result"):
+            log.result("[plan] x")
+
+    def test_a_reader_that_went_away_is_left_to_the_entry_point(self, monkeypatch):
+        """`| head` closes its end: that is the shell's business, not a message of ours."""
+        class Closed(io.StringIO):
+            def write(self, text):
+                raise BrokenPipeError
+
+        monkeypatch.setattr(sys, "stdout", Closed())
+        with pytest.raises(BrokenPipeError):
+            log.result("[plan] x")
 
     def test_levels_and_prefixes(self, streams):
         _, err = streams()

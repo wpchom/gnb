@@ -32,7 +32,9 @@ def main(argv: list[str] | None = None, commands: Sequence | None = None) -> int
     if commands is None:
         commands = builtin_commands()
     parser = argparse.ArgumentParser(
-        prog="gnb", description="Package build tool based on GN and Ninja"
+        prog="gnb", description="Package build tool based on GN and Ninja",
+        epilog="Results go to stdout, progress and errors to stderr: "
+               "`gnb build out > log 2>&1` keeps both in one file.",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     subparsers = parser.add_subparsers(dest="command", required=True)
