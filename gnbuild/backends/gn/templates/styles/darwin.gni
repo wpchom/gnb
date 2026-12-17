@@ -65,7 +65,9 @@ template("gnb_toolchain") {
     }
 
     tool("alink") {
-      command = "${_ar} {{arflags}} -rcsD {{output}} {{inputs}}"
+      # ar replaces same-named members and appends new ones; it never drops a member
+      # whose source left the target, so the archive is recreated instead of updated.
+      command = "rm -f {{output}} && ${_ar} {{arflags}} -rcsD {{output}} {{inputs}}"
       outputs = [ "{{output_dir}}/{{target_output_name}}{{output_extension}}" ]
       default_output_dir = "{{target_out_dir}}"
       default_output_extension = ".a"
