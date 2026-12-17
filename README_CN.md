@@ -6,7 +6,7 @@ gnb 是一个基于 GN 与 Ninja 的包构建工具：把包的版本解析成�
 
 ## 环境要求
 
-- Python >= 3.11（只用标准库；`./gnb` 启动器不产生 `.pyc` 文件）。
+- Python >= 3.11（只用标准库；`./gnb.py` 启动器不产生 `.pyc` 文件）。
 - `PATH` 上的 `gn` 与 `ninja`；CMake 包需要 `cmake`、meson 包需要 `meson`；C/C++ 编译器（profile 的工具链）。
 - 下载用已安装者中靠前的 `aria2c`、`curl`、`wget`，都没有则用内置 urllib 客户端；Git 源码需要 `git`；扩展归档格式需要可选的 `bsdtar`。
 - 可选：`sccache` 或 `ccache`，自动发现并用作编译启动器。

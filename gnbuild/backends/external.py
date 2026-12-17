@@ -10,13 +10,12 @@ import shutil
 from abc import abstractmethod
 from pathlib import Path
 
-from .. import GnbError, backends, log, utils
+from .. import GnbError, backends, log, resources, utils
 from ..plan import Plan
 from ..plan.nodes import PackageNode
 from ..plan.toolchain import Toolchain
 from . import BuildBackend, cps, interface, toolchain
 
-RUNNER = Path(__file__).resolve().parent / "runner.py"
 GN_PROJECT_PRODUCTS = ("obj", "build.ninja", "build.ninja.d", "toolchain.ninja")
 
 
@@ -160,7 +159,7 @@ class ExternalBackend(BuildBackend):
             self._cps[name] = cps.read_cps(path, f"package {name!r}")
         return interface.render(
             name, self._cps[name], self.outdir, f"package {name!r}",
-            (Path(node.builddir), backends.require_tool("ninja"), RUNNER),
+            (Path(node.builddir), backends.require_tool("ninja"), resources.runner()),
             packages=self._deps_closure(name, node),
         )
 

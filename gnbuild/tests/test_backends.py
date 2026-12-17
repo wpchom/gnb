@@ -9,9 +9,8 @@ from pathlib import Path
 import pytest
 
 import gnbuild
-from gnbuild import GnbError, utils
+from gnbuild import GnbError, resources as gnb_resources, utils
 from gnbuild.backends.meson import meson_list, meson_string
-from gnbuild.backends.toolchain import STYLES_DIR
 from gnbuild.backends.project import OutputDir
 from gnbuild.plan import Plan
 
@@ -1548,7 +1547,7 @@ class TestDarwinStyle:
         # a plain name is a builtin style; a path is the toolchain file's own .gni
         root, profile = self.project(work)
         style = work / "my-style.gni"
-        style.write_text((STYLES_DIR / "darwin.gni").read_text())
+        style.write_text((gnb_resources.styles() / "darwin.gni").read_text())
         toolchain = work / "clang-darwin.toml"
         toolchain.write_text(
             f'cc = "clang"\ncxx = "clang++"\nar = "ar"\nstyle = "{style.name}"\n'

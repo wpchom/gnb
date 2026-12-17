@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from gnbuild import GnbError
+from gnbuild import resources
 from gnbuild.plan import inputs, tomlparse as tp
 from gnbuild.plan.target import Target
 
@@ -81,7 +82,7 @@ class TestProfile:
     def test_default_is_the_bundled_none_profile(self):
         profile = tp.load_profile(None)
         assert (profile.name, profile.toolchain) == ("none", "host")
-        assert profile.path == tp.BUNDLED_PROFILE
+        assert profile.path == resources.bundled_profile().resolve()
 
     def test_name_defaults_to_the_file_stem(self, tmp_path):
         path = toml(tmp_path, "[profile]\ntoolchain = 'gcc'\n", "size.toml")

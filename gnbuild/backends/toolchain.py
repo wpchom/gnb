@@ -14,13 +14,10 @@ target (`plan/target.py`), and `check_target` makes sure the two agree.
 import subprocess
 from pathlib import Path
 
-from .. import GnbError
+from .. import GnbError, resources
 from ..plan import target
 from ..plan.nodes import ProfileNode
 from ..plan.toolchain import Toolchain
-
-TEMPLATE_DIR = Path(__file__).resolve().parent / "gn" / "templates"
-STYLES_DIR = TEMPLATE_DIR / "styles"
 
 
 def compiler_sysroot(cc: str) -> str:
@@ -39,7 +36,7 @@ def compiler_sysroot(cc: str) -> str:
 
 def style_file(toolchain: Toolchain) -> Path:
     """The .gni the style names: a builtin by its name, else the path it already is."""
-    return STYLES_DIR / f"{toolchain.style}.gni" if toolchain.builtin_style \
+    return resources.styles() / f"{toolchain.style}.gni" if toolchain.builtin_style \
         else Path(toolchain.style)
 
 
@@ -54,7 +51,7 @@ def check_target(profile: ProfileNode, out: Path) -> None:
     toolchain, profile_target = profile.toolchain, profile.target
     if not style_file(toolchain).is_file():
         if toolchain.builtin_style:
-            builtin = ", ".join(sorted(p.stem for p in STYLES_DIR.glob("*.gni")))
+            builtin = ", ".join(sorted(p.stem for p in resources.styles().glob("*.gni")))
             raise GnbError(
                 f"toolchain {toolchain.name}: unknown style {toolchain.style!r} ({builtin})"
             )

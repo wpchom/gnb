@@ -4,7 +4,7 @@ import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from .. import GnbError, log, utils
+from .. import GnbError, log, resources, utils
 from ..package import repos, sources
 from ..package.cache import Cache
 from ..package.download import DownloadSettings
@@ -63,9 +63,11 @@ def _resolve_toolchain(
         file = Path(wanted)
         file = (file if file.is_absolute() else profile.path.parent / file).resolve()
         return Toolchain.from_table(str(file), tomlparse.load_toolchain(file)), file
-    file = tomlparse.BUILTIN_TOOLCHAINS / f"{wanted}.toml"
+    file = resources.builtin_toolchains() / f"{wanted}.toml"
     if not file.is_file():
-        builtin = ", ".join(sorted(p.stem for p in tomlparse.BUILTIN_TOOLCHAINS.glob("*.toml")))
+        builtin = ", ".join(
+            sorted(p.stem for p in resources.builtin_toolchains().glob("*.toml"))
+        )
         raise GnbError(
             f"{profile.path}: toolchain {wanted!r} is neither a builtin ({builtin}), a .toml "
             "file nor a package (@name)"

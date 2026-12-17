@@ -93,14 +93,12 @@ import re
 import tomllib
 from pathlib import Path
 
-from .. import GnbError, utils
+from .. import GnbError, resources, utils
 from . import validate
 from .inputs import Dependency, Profile, Project, Recipe, RecipeVersion
 from .toolchain import Toolchain
 
 GNB_TOML = "gnb.toml"
-BUNDLED_PROFILE = Path(__file__).resolve().parent.parent / "profiles" / "none.toml"
-BUILTIN_TOOLCHAINS = Path(__file__).resolve().parent.parent / "toolchains"
 TOOLCHAIN_FILE = "toolchain.toml"  # a package's toolchain, beside its gnb.toml
 HOST_TOOLCHAIN = "host"
 # toolchain spellings: `@package`, a builtin name, or a .toml path (relative or absolute)
@@ -295,7 +293,7 @@ def load_toolchain(
 
 
 def load_profile(path: Path | None) -> Profile:
-    path = (BUNDLED_PROFILE if path is None else path).resolve()
+    path = (resources.bundled_profile() if path is None else path).resolve()
 
     data = _read(path)
     # [profile] holds name/toolchain/launcher; [platform] the target; [configs]/[options]

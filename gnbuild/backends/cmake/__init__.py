@@ -9,13 +9,12 @@ package's options.
 import os
 from pathlib import Path
 
-from ... import GnbError, backends, utils
+from ... import GnbError, backends, resources, utils
 from ...plan.nodes import PackageNode
 from .. import cps
 from ..external import ExternalBackend
 from ..interface import Interface
 
-CPS_MODULE = Path(__file__).resolve().parent / "gnb_cps.cmake"
 NO_SYSROOT_DIR = "gnb-no-sysroot"  # an empty directory standing in for a missing sysroot
 
 
@@ -84,7 +83,7 @@ class CMakeBackend(ExternalBackend):
         toolchain, launcher = self.toolchain, self.launcher
         command = [
             backends.require_tool("cmake"), "-G", "Ninja", "-S", str(source), "-B", node.builddir,
-            f"-DCMAKE_PROJECT_INCLUDE={CPS_MODULE}",
+            f"-DCMAKE_PROJECT_INCLUDE={resources.cmake_module()}",
             # what the injection writes and where; the CPS directory is the one
             # `find_package` searches (`<prefix>/<name>/cps/`) and `cps.read_cps` reads
             f"-DGNB_CPS_DIR={self.package_dir(name) / cps.CPS_SUBDIR}",

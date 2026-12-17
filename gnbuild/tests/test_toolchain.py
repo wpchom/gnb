@@ -1,7 +1,7 @@
 import pytest
 
-from gnbuild import GnbError
-from gnbuild.backends.toolchain import STYLES_DIR, compiler_sysroot
+from gnbuild import GnbError, resources
+from gnbuild.backends.toolchain import compiler_sysroot
 from gnbuild.plan import Plan, tomlparse
 from gnbuild.plan.toolchain import Toolchain
 
@@ -11,21 +11,21 @@ TABLE = {"prefix": "arm-", "cc": "gcc", "cxx": "g++", "ar": "ar"}
 
 
 @pytest.mark.parametrize(
-    "preset", sorted(p.stem for p in tomlparse.BUILTIN_TOOLCHAINS.glob("*.toml"))
+    "preset", sorted(p.stem for p in resources.builtin_toolchains().glob("*.toml"))
 )
 def test_every_builtin_toolchain_is_complete_and_has_its_style(preset):
-    file = tomlparse.BUILTIN_TOOLCHAINS / f"{preset}.toml"
+    file = resources.builtin_toolchains() / f"{preset}.toml"
     toolchain = Toolchain.from_table(preset, tomlparse.load_toolchain(file))
-    assert (STYLES_DIR / f"{toolchain.style}.gni").is_file()
+    assert (resources.styles() / f"{toolchain.style}.gni").is_file()
 
 
 @pytest.mark.parametrize(
-    "preset", sorted(p.stem for p in tomlparse.BUILTIN_TOOLCHAINS.glob("*.toml"))
+    "preset", sorted(p.stem for p in resources.builtin_toolchains().glob("*.toml"))
 )
 def test_a_builtin_toolchain_takes_the_styles_whole_archive_spelling(preset):
     """The style decides (it sees the target's os); a builtin toolchain only overrides it
     when its linker differs from what the style assumes for that target."""
-    file = tomlparse.BUILTIN_TOOLCHAINS / f"{preset}.toml"
+    file = resources.builtin_toolchains() / f"{preset}.toml"
     assert Toolchain.from_table(preset, tomlparse.load_toolchain(file)).whole_archive is None
 
 

@@ -1,4 +1,4 @@
-include gnb
+include gnb.py
 include README_CN.md
 graft gnbuild
 global-exclude *.pyc *.pyo

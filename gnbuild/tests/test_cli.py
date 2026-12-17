@@ -77,7 +77,7 @@ class TestEntryPoint:
         for name in ("alpha", "beta", "gamma"):
             (Path.home() / ".gnb" / "packages" / name / "1.0.0").mkdir(parents=True)
         process = subprocess.Popen(
-            [sys.executable, "-B", str(ROOT / "gnb"), "package", "list"],
+            [sys.executable, "-B", str(ROOT / "gnb.py"), "package", "list"],
             cwd=work, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         process.stdout.close()  # what `| head -1` does once it has its line
@@ -87,7 +87,7 @@ class TestEntryPoint:
 
     def test_launcher_script_runs(self, tmp_path):
         result = subprocess.run(
-            [sys.executable, "-B", str(ROOT / "gnb"), "--version"], capture_output=True, text=True
+            [sys.executable, "-B", str(ROOT / "gnb.py"), "--version"], capture_output=True, text=True
         )
         assert result.returncode == 0 and gnbuild.__version__ in result.stdout
 
@@ -604,7 +604,7 @@ class TestPackage:
 def test_verbose_download_noise_stays_off_stdout(work, app_cache, tool):
     """Results are what a script captures: the downloader's live output must not leak there."""
     result = subprocess.run(
-        [sys.executable, "-B", str(ROOT / "gnb"), "package", "fetch", "lib", "-v",
+        [sys.executable, "-B", str(ROOT / "gnb.py"), "package", "fetch", "lib", "-v",
          "-b", str(app_cache), "--repos", str(app_cache / "packages")],
         capture_output=True, text=True, env={**os.environ, "GNB_DOWNLOADER": tool},
     )

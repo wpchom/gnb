@@ -6,7 +6,7 @@ gnb is a package build tool based on GN and Ninja: it resolves package versions 
 
 ## Requirements
 
-- Python >= 3.11 (standard library only; the `./gnb` launcher writes no `.pyc` files).
+- Python >= 3.11 (standard library only; the `./gnb.py` launcher writes no `.pyc` files).
 - `gn` and `ninja` on `PATH`; `cmake` for CMake packages, `meson` for meson packages; a C/C++ compiler (the profile's toolchain).
 - Downloads use the first installed of `aria2c`, `curl`, `wget`, else a built-in urllib client; `git` for Git sources; `bsdtar` (optional) for extended archive formats.
 - Optional: `sccache` or `ccache`, found automatically and used as the compiler launcher.

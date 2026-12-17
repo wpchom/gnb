@@ -4,7 +4,7 @@ import argparse
 import sys
 from collections.abc import Sequence
 
-# Never leave __pycache__ directories behind (the ./gnb launcher also sets this before
+# Never leave __pycache__ directories behind (the ./gnb.py launcher also sets this before
 # importing this package, whose own bytecode would otherwise be written first).
 sys.dont_write_bytecode = True
 
