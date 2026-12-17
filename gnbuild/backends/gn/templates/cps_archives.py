@@ -42,7 +42,7 @@ def lines(output_dir: Path) -> list[str]:
             libraries = component.get("link_libraries") or []
             for archive in [location, *libraries]:
                 if archive.endswith(STATIC_SUFFIXES):
-                    found.append(f"{name}:{target}={archive}")
+                    found.append(f"{name}:{target}={archive.replace(chr(92), '/')}")
     return found
 
 

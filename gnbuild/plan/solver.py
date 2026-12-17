@@ -183,7 +183,7 @@ class Solver:
         self._children_cache: dict[str, tuple] = {}
         # the project node's configs/options: the profile's and gnb.toml's with the
         # overrides on top, expanded the way ProjectNode.from_inputs does
-        values = {"project_dir": str(self.root), "srcdir": str(self.root),
+        values = {"project_dir": utils.posix(self.root), "srcdir": utils.posix(self.root),
                   "version": project.version}
         self.project_configs = utils.expand_variables(
             {**profile.configs, **project.configs, **(config_overrides or {})}, values
@@ -221,10 +221,11 @@ class Solver:
             )
         # what the project's [versions.default] says, with the same defaults a
         # package gets: the entry names the build file, the url a local source dir
-        entry = utils.expand_variables(self.project.entry, {"srcdir": str(self.root)}) or "BUILD.gn"
+        values = {"srcdir": utils.posix(self.root)}
+        entry = utils.expand_variables(self.project.entry, values) or "BUILD.gn"
         entry_path = Path(entry)
         source_root = sources.local_dir(
-            utils.expand_variables(self.project.url, {"srcdir": str(self.root)}) or ".",
+            utils.expand_variables(self.project.url, values) or ".",
             self.root, self.root, name,
         )
         return PackageNode(
@@ -486,8 +487,8 @@ class Solver:
             strict=self.profile.strict_options,
         )
         values = {
-            "project_dir": str(self.root), "pkgdir": str(directory),
-            "srcdir": str(self.cache.package_dir(name, selected.version)),
+            "project_dir": utils.posix(self.root), "pkgdir": utils.posix(directory),
+            "srcdir": utils.posix(self.cache.package_dir(name, selected.version)),
             "version": selected.version,
         }
         url = utils.expand_variables(selected.url, values)

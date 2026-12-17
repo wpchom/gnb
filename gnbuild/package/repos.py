@@ -127,7 +127,13 @@ class RemoteRepo(Repo):
                         )
                     _check_links(target, url)
                 else:
-                    os.rename(snapshot, target)
+                    try:
+                        os.rename(snapshot, target)
+                    except OSError:
+                        # Windows refuses to rename onto an existing directory.
+                        if not target.is_dir():
+                            raise
+                        _check_links(target, url)
                 refs["head"] = identity
                 staged_refs = temp / "refs.json"
                 staged_refs.write_text(json.dumps(refs, sort_keys=True) + "\n")

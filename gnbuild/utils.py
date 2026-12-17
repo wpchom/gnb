@@ -6,6 +6,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,29 @@ from . import GnbError, log
 
 # package/project names and launcher commands: lowercase, digits, _ . -; start alphanumeric
 PACKAGE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_.-]*")
+
+
+def remove_tree(path: Path) -> None:
+    """Remove a directory tree; on Windows clear read-only files first (git objects and
+    archive members can carry the attribute, and `shutil.rmtree` cannot delete them)."""
+    if os.name != "nt":
+        shutil.rmtree(path)
+        return
+
+    def clear(function, name, _):
+        os.chmod(name, stat.S_IWRITE)
+        function(name)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=clear)
+    else:
+        shutil.rmtree(path, onerror=clear)
+
+
+def posix(path: object) -> str:
+    """A path as text with `/` separators: what GN requires, and every tool accepts."""
+    text = str(path)
+    return Path(text).as_posix() if text else ""
 
 
 def ensure_ignored_dir(directory: Path) -> None:
@@ -72,6 +96,10 @@ def _stop_child(process: subprocess.Popen) -> None:
     try:
         process.wait(timeout=1)
     except subprocess.TimeoutExpired:
+        # Windows cannot deliver SIGINT to another process; terminate it.
+        if os.name == "nt":
+            process.kill()
+            return
         process.send_signal(signal.SIGINT)
         try:
             process.wait(timeout=10)

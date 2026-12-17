@@ -1,7 +1,6 @@
 """Package cache layout: recipe snapshots, downloaded archives and extracted package sources."""
 
 import hashlib
-import shutil
 from pathlib import Path
 from urllib.parse import quote, unquote
 
@@ -148,7 +147,7 @@ class Cache:
             targets = [target]
         try:
             for directory in targets:
-                shutil.rmtree(directory)
+                utils.remove_tree(directory)
             if not any(root.iterdir()):
                 root.rmdir()
         except OSError as e:

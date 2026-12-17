@@ -34,6 +34,10 @@ CONFIG_VARIABLES = (
     "include_dirs", "defines", "cflags", "ldflags", "lib_dirs", "frameworks", "weak_frameworks",
     "framework_dirs",
 )
+# the config variables carrying paths (forward slashes in GN, whatever the host's separator)
+PATH_VARIABLES = (
+    "include_dirs", "lib_dirs", "frameworks", "weak_frameworks", "framework_dirs",
+)
 
 
 @dataclass
@@ -169,9 +173,18 @@ def _lib_entries(target: TargetInterface, outdir: Path) -> list[str]:
     return entries + [_path_literal(item, outdir) for item in target.libs]
 
 
+def _posix_entries(key: str, values: list[str]) -> list[str]:
+    """Path-valued config entries with `/` separators, the way GN spells every path."""
+    return [
+        item.replace("\\", "/") if key in PATH_VARIABLES else item for item in values
+    ]
+
+
 def _path_literal(artifact: str, outdir: Path) -> str:
     rel = _relative(artifact, outdir)
-    return gntext.under("root_build_dir", rel) if rel else gntext.string(artifact)
+    return gntext.under("root_build_dir", rel) if rel else gntext.string(
+        artifact.replace("\\", "/")
+    )
 
 
 def _target_lines(
@@ -196,7 +209,7 @@ def _target_lines(
         for key in CONFIG_VARIABLES:
             values = getattr(target, key)
             if values:
-                lines.append(f"  {key} = {gntext.literal(values)}")
+                lines.append(f"  {key} = {gntext.literal(_posix_entries(key, values))}")
         lines += ["}", ""]
         lines.append(f'group("{target.name}") {{')
         lines.append(f"  public_configs = [ \":{target.name}{PUBLIC_SUFFIX}\" ]")
@@ -232,7 +245,7 @@ def _action_lines(
     build_rel = Path(os.path.relpath(build_dir, outdir)).as_posix()
     gen_rel = Path(os.path.relpath(build_dir.parent / "gen", outdir)).as_posix()
     ninja_literal = gntext.string(ninja)
-    build_literal = gntext.string(str(build_dir))
+    build_literal = gntext.string(str(build_dir).replace("\\", "/"))
     owner: dict[str, str] = {}  # file -> the target whose action declares it
     waits: dict[str, list[str]] = {}
     lines: list[str] = []
@@ -258,7 +271,7 @@ def _action_lines(
         # directory; the runner links the one real file to each such place.
         links: list[str] = []
         for rel, declared in zip(own, outputs):
-            source = gntext.string(str(Path(build_dir) / rel))
+            source = gntext.string((Path(build_dir) / rel).as_posix())
             links += [gntext.string("--link"), source, f"rebase_path({declared}, root_build_dir)"]
         args = [
             gntext.string("--depfile"), f"rebase_path({depfile}, root_build_dir)",
@@ -270,7 +283,7 @@ def _action_lines(
         ]
         lines += [
             f'action("{action}") {{',
-            f"  script = {gntext.string(str(runner))}",
+            f"  script = {gntext.string(runner.as_posix())}",
             f'  pool = ":{package}{POOL_SUFFIX}"',
             f"  outputs = [ {', '.join(outputs)} ]",
             f"  depfile = {depfile}",

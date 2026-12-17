@@ -7,12 +7,12 @@ and sha256-checked. Cache-managed sources carry a `.gnb` marker (url, hash,
 version); an entry is reused only when its url and hash match.
 """
 
-import fcntl
 import hashlib
 import os
-import shutil
 import tempfile
+import time
 import tomllib
+import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -29,7 +29,11 @@ MARKER_FILE = ".gnb"
 def kind_of(url: str) -> str:
     """"path", "git" or "archive", by the shape of the url alone."""
     parsed = urlsplit(url)
-    if parsed.scheme == "file" or (not parsed.scheme and ":" not in url.split("/")[0]):
+    if (
+        parsed.scheme == "file"
+        or os.path.isabs(url)
+        or (not parsed.scheme and ":" not in url.split("/")[0])
+    ):
         return "path"
     if (
         parsed.scheme in ("git", "ssh")
@@ -48,7 +52,7 @@ def local_dir(url: str, base: Path, planned: Path, name: str) -> Path:
     if parsed.scheme == "file":
         if parsed.netloc not in ("", "localhost"):
             raise GnbError(f"package {name!r}: nonlocal file source {url!r}")
-        source = Path(unquote(parsed.path))
+        source = Path(urllib.request.url2pathname(parsed.path))
     else:
         source = Path(url)
     if not source.is_absolute():
@@ -87,16 +91,37 @@ def _entry_lock(root: Path, *, entry: Path) -> Iterator[None]:
     path = root / ".locks" / hashlib.sha256(str(entry).encode()).hexdigest()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        handle = open(path, "w")
+        handle = open(path, "a+b")
     except OSError:  # an unwritable cache reports that when it fetches, not here
         yield
         return
     with handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+        if os.name == "nt":
+            import msvcrt
+
+            if handle.seek(0, os.SEEK_END) == 0:
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+            while True:  # LK_LOCK gives up after 10 s; wait like flock does
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.2)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def fetch(
@@ -166,7 +191,7 @@ def _install(kind, name, version, url, digest, fields, cache, target, settings) 
         if target.is_symlink() or not target.is_dir():
             target.unlink()
         else:
-            shutil.rmtree(target)
+            utils.remove_tree(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f"{target.name}.tmp-", dir=target.parent) as tmp:
         source = Path(tmp) / "source"
@@ -180,6 +205,7 @@ def _install(kind, name, version, url, digest, fields, cache, target, settings) 
             # another process may have published the same entry meanwhile
             if not _complete(target, fields, where):
                 raise GnbError(f"{where}: cannot publish package {target}: {e}") from e
+            utils.remove_tree(source)
 
 
 def _populate(kind, name, version, url, digest, dest, cache, settings) -> None:

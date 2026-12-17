@@ -38,8 +38,8 @@ def _package_toolchain(
             "the profile's toolchain"
         )
     variables = {
-        "project_dir": str(project_dir), "pkgdir": str(directory), "srcdir": node.root,
-        "version": node.version,
+        "project_dir": utils.posix(project_dir), "pkgdir": utils.posix(directory),
+        "srcdir": utils.posix(node.root), "version": node.version,
     }
     table = tomlparse.load_toolchain(file, variables, Path(node.root))
     sysroot = table.get("sysroot")

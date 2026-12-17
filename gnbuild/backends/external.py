@@ -6,7 +6,6 @@ to configure the build system and how to read the interface back (CMake: an inje
 reports it; meson: introspection plus the recipe's `exports`; GN: `gn desc`).
 """
 
-import shutil
 from abc import abstractmethod
 from pathlib import Path
 
@@ -136,12 +135,12 @@ class ExternalBackend(BuildBackend):
         builds: only what its `gn gen` produced is cleared (it writes all of it again)."""
         if not node.is_project:
             if build.is_dir():
-                shutil.rmtree(build)
+                utils.remove_tree(build)
             return
         for product in GN_PROJECT_PRODUCTS:
             path = build / product
             if path.is_dir() and not path.is_symlink():
-                shutil.rmtree(path)
+                utils.remove_tree(path)
             elif path.exists() or path.is_symlink():
                 path.unlink()
 

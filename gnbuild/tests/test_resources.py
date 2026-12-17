@@ -1,5 +1,6 @@
 import shutil
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -47,10 +48,11 @@ def test_frozen_resources_are_copied_once_to_a_stable_cache(tmp_path, monkeypatc
 def test_frozen_scripts_run_with_a_supported_python_from_path(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path / "meipass"), raising=False)
-    assert resources.script_executable() == shutil.which("python3")
+    found = resources.script_executable()
+    assert Path(found).name.startswith("python")
     monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
     empty = tmp_path / "empty"
     empty.mkdir()
     monkeypatch.setenv("PATH", str(empty))
-    with pytest.raises(GnbError, match="python3"):
+    with pytest.raises(GnbError, match="python"):
         resources.script_executable()

@@ -105,6 +105,13 @@ def test_each_target_has_its_own_action_and_a_consumer_waits_for_that_one():
     assert 'group("default") {\n  public_deps = [ ":a" ]' in rendered
 
 
+def test_path_entries_use_forward_slashes_whatever_the_host_separator():
+    component = target("t", include_dirs=["C:\\sdk\\include"], lib_dirs=[], defines=["A=1"])
+    source = text(Interface({"t": component}, ["t"]))
+    assert '"C:/sdk/include"' in source and "C:\\\\sdk" not in source
+    assert '"A=1"' in source
+
+
 def test_a_consumer_links_the_dependencies_but_gets_only_the_targets_own_requirements():
     interface = Interface(
         {

@@ -113,9 +113,9 @@ def _rewrite_root(text: str, planned: str, source: str) -> str:
     `-I/c/lib/1.0.0/inc` and `-DROOT=/c/lib/1.0.0/x` follow. The path may start a string,
     follow a separator or flag, or be the prefix after `-I`/`-L`."""
     pattern = (
-        r"(?:(?<=^)|(?<=[\s=:,;])|(?<=-I)|(?<=-L))" + re.escape(planned) + r"(?=/|$)"
+        r"(?:(?<=^)|(?<=[\s=:,;])|(?<=-I)|(?<=-L))" + re.escape(planned) + r"(?=[\\/]|$)"
     )
-    return re.sub(pattern, source.replace("\\", "\\\\"), text)
+    return re.sub(pattern, lambda _: source, text)
 
 
 @dataclass

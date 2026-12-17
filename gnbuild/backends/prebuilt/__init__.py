@@ -72,10 +72,10 @@ class PrebuiltBackend(ExternalBackend):
                 f"described by a {BUILD_FILE} beside its recipe"
             ) from error
         text = utils.expand_variables(text, {
-            "srcdir": node.root,
-            "pkgdir": str(template.parent),
+            "srcdir": utils.posix(node.root),
+            "pkgdir": utils.posix(template.parent),
             "version": node.version,
-            "project_dir": self.plan.project.root,
+            "project_dir": utils.posix(self.plan.project.root),
         })
         if "${" in text:
             left = text[text.index("${"):].split("}")[0] + "}"

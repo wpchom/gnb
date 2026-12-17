@@ -57,7 +57,11 @@ def _emit(text: str, end: str = "\n") -> None:
 
 
 def use_color() -> bool:
-    """Colors only on a terminal, and never when NO_COLOR is set (https://no-color.org)."""
+    """Colors only on a terminal, and never when NO_COLOR is set (https://no-color.org).
+    On Windows only terminals known to render ANSI sequences get them (Windows Terminal
+    sets WT_SESSION, a POSIX emulator sets TERM; a plain conhost would print `^[[…`)."""
+    if os.name == "nt" and not (os.environ.get("WT_SESSION") or os.environ.get("TERM")):
+        return False
     return (
         stream().isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
     )

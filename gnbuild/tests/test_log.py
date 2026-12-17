@@ -178,6 +178,15 @@ class TestColor:
 
         return install
 
+    def test_windows_plain_console_gets_no_ansi_colour(self, terminal, monkeypatch):
+        terminal()
+        monkeypatch.setattr("gnbuild.log.os.name", "nt")
+        monkeypatch.delenv("WT_SESSION", raising=False)
+        monkeypatch.delenv("TERM", raising=False)
+        assert not log.use_color()
+        monkeypatch.setenv("WT_SESSION", "1")
+        assert log.use_color()
+
     def test_stage_lines_and_marks_are_coloured_on_a_terminal(self, terminal):
         terminal = terminal()
         log.configure(True)  # no spinner: one closing line per step

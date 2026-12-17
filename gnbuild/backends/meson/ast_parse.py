@@ -227,7 +227,7 @@ def _apply_kwarg(
         raise _ComputedValue(target, dep_name, key, where)
     if key == "include_directories":
         interface["include_dirs"] += [
-            value if value.startswith("/") else str(root / value) for value in values
+            value if Path(value).is_absolute() else str(root / value) for value in values
         ]
     elif key == "compile_args":
         interface["cflags"] += values

@@ -5,6 +5,7 @@ regular file of the same archive (toolchains ship their tools that way), and is 
 link between two files inside the extraction root. Devices and fifos are refused."""
 
 import os
+import re
 import shutil
 import tarfile
 import tempfile
@@ -70,7 +71,12 @@ class Archive:
 
     def _parts(self, name: str) -> tuple[str, ...]:
         parts = tuple(p for p in name.split("/") if p not in ("", "."))
-        if "\x00" in name or name.startswith("/") or ".." in parts:
+        # a backslash or drive prefix is a separator or a root on Windows: refusing them
+        # everywhere keeps an extraction from escaping its root on any host.
+        if (
+            "\x00" in name or name.startswith("/") or ".." in parts
+            or "\\" in name or re.match(r"^[A-Za-z]:", name)
+        ):
             raise GnbError(f"{self.path}: unsafe archive member path {name!r}")
         return parts
 
@@ -111,6 +117,19 @@ class Archive:
                 stack.pop()
                 active.discard(origin)
         return tuple(out)
+
+    def _resolve_link(self, out: tuple[str, ...], link: str) -> Path:
+        """Where a relative symlink at `out` points, inside the extraction root (a path,
+        not resolved through the filesystem)."""
+        parts = list(out[:-1])
+        for part in link.split("/"):
+            if part in ("", "."):
+                continue
+            if part == "..":
+                parts.pop()
+            else:
+                parts.append(part)
+        return Path(*parts)
 
     def _plan(self, entries: list[ArchiveEntry], strip: int | None) -> list[PlannedMember]:
         """Validate every member against the stripped root before writing."""
@@ -155,10 +174,13 @@ class Archive:
                     f"archive ({link!r})"
                 )
             if kind == "symlink" and link is not None:
-                if not link or "\x00" in link or link.startswith("/"):
+                if (
+                    not link or "\x00" in link or link.startswith("/")
+                    or "\\" in link or re.match(r"^[A-Za-z]:", link)
+                ):
                     raise GnbError(
                         f"{self.path}: symlink {'/'.join(out)} has an empty or absolute "
-                        f"target {link!r}"
+                        f"(or non-POSIX) target {link!r}"
                     )
                 links[out] = tuple(p for p in link.split("/") if p not in ("", "."))
         for out, kind, link, _ in plan:
@@ -181,9 +203,20 @@ class Archive:
                 path = dest.joinpath(*out)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 if kind == "symlink":
-                    os.symlink(link, path)
+                    try:
+                        os.symlink(link, path)
+                    except OSError:
+                        # Windows without symlink privilege: materialise the target instead
+                        target = dest / self._resolve_link(out, link)
+                        if target.is_file():
+                            shutil.copyfile(target, path)
+                        else:
+                            raise
                 else:
-                    os.link(dest / link, path)
+                    try:
+                        os.link(dest / link, path)
+                    except OSError:
+                        shutil.copyfile(dest / link, path)
 
 
 class TarArchive(Archive):

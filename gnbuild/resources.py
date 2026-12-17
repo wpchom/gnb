@@ -5,7 +5,8 @@ In a source or pip install they live beside the package. In a frozen single-file
 (PyInstaller) they sit in a per-run temporary directory, but their paths are written into
 `.gn`, generated `BUILD.gn`, `CMakeCache.txt` and `build.json` (whose inputs are
 fingerprinted) and must stay valid across runs: they are copied once into a content-addressed
-directory under `$XDG_CACHE_HOME/gnb/resources` (default `~/.cache/gnb/resources`).
+directory under `$XDG_CACHE_HOME/gnb/resources` (default `~/.cache/gnb/resources`; on Windows
+`%LOCALAPPDATA%/gnb/cache/resources`).
 """
 
 import hashlib
@@ -16,7 +17,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import GnbError
+from . import GnbError, utils
 
 # package-relative paths of the files external tools read or execute
 RESOURCES = (
@@ -72,9 +73,10 @@ def script_executable() -> str:
 
 
 def _find_python() -> str:
-    found = shutil.which("python3")
-    if found and _is_supported(found):
-        return found
+    for name in ("python3", "python"):
+        found = shutil.which(name)
+        if found and _is_supported(found):
+            return found
     raise GnbError(
         f"a frozen gnb runs GN scripts with python3 >= {MIN_PYTHON[0]}.{MIN_PYTHON[1]} "
         "from PATH; install it or use an install of gnb with Python"
@@ -92,6 +94,13 @@ def _is_supported(python: str) -> bool:
     return result.returncode == 0
 
 
+def _remove(path: Path) -> None:
+    try:
+        utils.remove_tree(path) if path.exists() else None
+    except OSError:
+        pass
+
+
 def _source() -> Path:
     """Where the frozen binary unpacked the bundled files."""
     base = getattr(sys, "_MEIPASS", None)
@@ -103,8 +112,12 @@ def _source() -> Path:
 def _extracted() -> Path:
     source = _source()
     fingerprint = _fingerprint(source)
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    target = cache / "gnb" / "resources" / fingerprint
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+        cache = base / "gnb" / "cache"
+    else:
+        cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "gnb"
+    target = cache / "resources" / fingerprint
     if (target / ".complete").is_file():
         return target
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -126,6 +139,8 @@ def _extracted() -> Path:
         os.chmod(temporary, 0o755)
         (temporary / ".complete").write_text(fingerprint + "\n", encoding="utf-8")
         os.chmod(temporary / ".complete", 0o644)
+        # Windows renames a directory over another directory only when the target is gone
+        # or empty; the rename below still replaces a missing target atomically.
         for _ in range(2):
             try:
                 os.rename(temporary, target)
@@ -138,13 +153,19 @@ def _extracted() -> Path:
                     raise GnbError(
                         f"cannot publish bundled resources to {target}: {error}"
                     ) from error
-                # a partial directory left by an interrupted run: replace it
-                shutil.rmtree(target, ignore_errors=True)
+                if target.exists():
+                    # a partial directory left by an interrupted run (or Windows, which
+                    # cannot rename over a directory): drop it and retry once
+                    _remove(target)
+                    continue
+                raise GnbError(
+                    f"cannot publish bundled resources to {target}: {error}"
+                ) from error
         else:
             raise GnbError(f"cannot publish bundled resources to {target}")
     finally:
         if temporary is not None and temporary.exists():
-            shutil.rmtree(temporary, ignore_errors=True)
+            _remove(temporary)
     return target
 
 

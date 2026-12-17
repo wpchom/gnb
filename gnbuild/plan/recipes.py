@@ -38,8 +38,8 @@ def fetch_package(
         tomlparse.load_recipe(recipe_dir), constraint, profile_target
     )
     variables = {
-        "pkgdir": str(recipe_dir), "version": selected.version,
-        "srcdir": str(cache.package_dir(name, selected.version)),
+        "pkgdir": utils.posix(recipe_dir), "version": selected.version,
+        "srcdir": utils.posix(cache.package_dir(name, selected.version)),
     }
     url = utils.expand_variables(selected.url, variables)
     path = sources.fetch(name, selected.version, url, selected.hash, cache, recipe_dir, settings)

@@ -246,7 +246,9 @@ class MesonBackend(ExternalBackend):
                 "libs": collected["libs"],
             }
         exports = node.exports if isinstance(node.exports, dict) else {}
-        values = {"srcdir": str(Path(node.entry).parent), "builddir": node.builddir}
+        values = {
+            "srcdir": utils.posix(Path(node.entry).parent), "builddir": utils.posix(node.builddir),
+        }
 
         def expanded(key: str) -> list[str]:
             return [utils.expand_variables(item, values) for item in exports.get(key, [])]

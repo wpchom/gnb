@@ -39,6 +39,18 @@ def test_atomic_write_failure_keeps_the_old_file(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["f.json"]
 
 
+def test_remove_tree_deletes_a_tree(tmp_path):
+    tree = tmp_path / "tree"
+    (tree / "sub").mkdir(parents=True)
+    (tree / "sub" / "f").write_text("x")
+    utils.remove_tree(tree)
+    assert not tree.exists()
+
+
+def test_posix_spells_a_path_with_forward_slashes(tmp_path):
+    assert utils.posix(tmp_path / "a" / "b") == (tmp_path / "a" / "b").as_posix()
+
+
 def test_ensure_ignored_dir(tmp_path):
     target = tmp_path / "a" / "b"
     utils.ensure_ignored_dir(target)

@@ -247,7 +247,7 @@ class GitDownloader(Downloader):
             raise GnbError(f"{where}: invalid Git commit ID {identity!r}")
         if rev and GIT_COMMIT_RE.fullmatch(rev) and identity != rev:
             raise GnbError(f"{where}: checked out {identity}, expected {rev}")
-        shutil.rmtree(dest / ".git")
+        utils.remove_tree(dest / ".git")
         for metadata in dest.rglob(".git"):
             metadata.unlink()
         return identity
