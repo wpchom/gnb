@@ -1,0 +1,9 @@
+name = "mylib"
+kind = "source"
+
+# the source is this directory: a CMake package with a configure-time generated header
+[versions.default]
+url = "."
+entry = "CMakeLists.txt"
+
+[versions."1.0.0"]

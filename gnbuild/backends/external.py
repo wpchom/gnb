@@ -1,22 +1,20 @@
 """Shared part of the backends that build packages with their own ninja-based build system.
 
-Such a package is a black box to GN: one GN action runs the package's ninja (`runner.py`)
+Such a package is a black box to GN: an action per target runs the package's ninja (`runner.py`)
 and a few `config`s carry its usage requirements (`interface.py`). A subclass only says how
 to configure the build system and how to read the interface back (CMake: an injected module
 reports it; meson: introspection plus the recipe's `exports`; GN: `gn desc`).
 """
 
-import shutil
 from abc import abstractmethod
 from pathlib import Path
 
-from .. import GnbError, backends, log, utils
+from .. import GnbError, backends, log, resources, utils
 from ..plan import Plan
 from ..plan.nodes import PackageNode
 from ..plan.toolchain import Toolchain
 from . import BuildBackend, cps, interface, toolchain
 
-RUNNER = Path(__file__).resolve().parent / "runner.py"
 GN_PROJECT_PRODUCTS = ("obj", "build.ninja", "build.ninja.d", "toolchain.ninja")
 
 
@@ -40,13 +38,10 @@ class ExternalBackend(BuildBackend):
         return self.plan.profile.toolchain
 
     @abstractmethod
-    def _run_configure(
-        self, name: str, node: PackageNode, dropped: list[str], configs: dict | None = None
-    ) -> None:
+    def _run_configure(self, name: str, node: PackageNode, dropped: list[str]) -> None:
         """Run the build system's configure step into `node.builddir`.
 
-        `dropped` are the option keys an earlier configure set and the plan no longer has;
-        `configs` is the merged compile table the configure loop computed."""
+        `dropped` are the option keys an earlier configure set and the plan no longer has."""
         raise NotImplementedError
 
     @abstractmethod
@@ -84,17 +79,12 @@ class ExternalBackend(BuildBackend):
 
 
     @staticmethod
-    def compile_flags(
-        node: PackageNode, language_key: str, configs: dict | None = None
-    ) -> list[str]:
-        """The compile flags for one language: cflags, the language's own, -D, -I.
-
-        `configs` is the merged table the configure loop computed (a dependency's flags
-        first); without it the package's own."""
-        configs = configs if configs is not None else node.configs
-        parts = [*configs.get("cflags", []), *configs.get(language_key, [])]
-        parts += [f"-D{define}" for define in configs.get("defines", [])]
-        parts += [f"-I{path}" for path in configs.get("include_dirs", [])]
+    def compile_flags(node: PackageNode, language_key: str) -> list[str]:
+        """The package's own compile flags for one language: cflags, the language's own,
+        -D, -I."""
+        parts = [*node.configs.get("cflags", []), *node.configs.get(language_key, [])]
+        parts += [f"-D{define}" for define in node.configs.get("defines", [])]
+        parts += [f"-I{path}" for path in node.configs.get("include_dirs", [])]
         return [str(part) for part in parts]
 
     def configure_environment(self) -> tuple:
@@ -119,13 +109,9 @@ class ExternalBackend(BuildBackend):
         """Whether `recorded` is what `configure_environment` would produce now."""
         return recorded == self.configure_environment()
 
-    def configure(
-        self, name: str, node: PackageNode, configs: dict | None = None, *,
-        dropped: list[str] = (),
-    ) -> None:
-        """Prepare the package's build directory; `configs` is the merged table the configure
-        loop computed (see `OutputDir._compile_configs`), `dropped` the option keys an
-        earlier configure set and the plan no longer has.
+    def configure(self, name: str, node: PackageNode, *, dropped: list[str] = ()) -> None:
+        """Prepare the package's build directory; `dropped` the option keys an earlier
+        configure set and the plan no longer has.
 
         A build directory configured for another environment is emptied first: cmake and
         meson cannot change compilers within an existing one. The evidence is the build
@@ -141,7 +127,7 @@ class ExternalBackend(BuildBackend):
         build.mkdir(parents=True, exist_ok=True)
         self._interfaces.pop(name, None)
         self._cps.pop(name, None)
-        self._run_configure(name, node, list(dropped), configs)
+        self._run_configure(name, node, list(dropped))
 
     def clear_build_directory(self, node: PackageNode, build: Path) -> None:
         """Empty a build directory for a configure from scratch. The project's is the
@@ -149,20 +135,16 @@ class ExternalBackend(BuildBackend):
         builds: only what its `gn gen` produced is cleared (it writes all of it again)."""
         if not node.is_project:
             if build.is_dir():
-                shutil.rmtree(build)
+                utils.remove_tree(build)
             return
         for product in GN_PROJECT_PRODUCTS:
             path = build / product
             if path.is_dir() and not path.is_symlink():
-                shutil.rmtree(path)
+                utils.remove_tree(path)
             elif path.exists() or path.is_symlink():
                 path.unlink()
 
-    def render_registration(self, name: str, node: PackageNode) -> str:
-        """The registration `BUILD.gn`, rendered from the `.cps` the configure wrote —
-        the same file every consumer reads, so what GN links is what the interface says.
-        Each package the plan says this one depends on joins every group's `public_deps`,
-        so a consumer links the packages it was built against."""
+    def _interface(self, name: str) -> interface.Interface:
         path = self.package_dir(name) / cps.CPS_SUBDIR / f"{name}.cps"
         if not path.is_file():
             raise GnbError(
@@ -170,30 +152,54 @@ class ExternalBackend(BuildBackend):
             )
         if name not in self._cps:
             self._cps[name] = cps.read_cps(path, f"package {name!r}")
+        return self._cps[name]
+
+    def render_registration(self, name: str, node: PackageNode) -> str:
+        """The registration `BUILD.gn`, rendered from the `.cps` the configure wrote —
+        the same file every consumer reads, so what GN links is what the interface says.
+        Each package the plan says this one depends on joins every group's `public_deps`,
+        so a consumer links the packages it was built against."""
         return interface.render(
-            name, self._cps[name], self.outdir, f"package {name!r}",
-            (Path(node.builddir), backends.require_tool("ninja"), RUNNER),
+            name, self._interface(name), self.outdir, f"package {name!r}",
+            (Path(node.builddir), backends.require_tool("ninja"), resources.runner()),
             packages=self._deps_closure(name, node),
+        )
+
+    def render_interface_registration(self, name: str, node: PackageNode) -> str:
+        """The interface-only registration `interfaces/<name>/BUILD.gn`, imported by a
+        package's own `gn gen`: configs and target groups, no build actions or outputs."""
+        return interface.render(
+            name, self._interface(name), self.outdir, f"package {name!r}",
+            packages=self._deps_closure(name, node), interface_only=True,
         )
 
     def _deps_closure(self, name: str, node: PackageNode) -> list[str]:
         """The package's dependencies in the plan, dependencies of dependencies first, each
         name once; binary packages have no registration to depend on."""
         order: list[str] = []
-        seen: set[str] = {name}
-
-        def visit(package: str) -> None:
-            if package in seen:
-                return
-            seen.add(package)
-            target = self.plan.packages[package]
-            for dep in target.deps:
-                visit(dep)
-            if target.kind != "binary":
-                order.append(package)
-
-        for dep in node.deps:
-            visit(dep)
+        complete: set[str] = {name}
+        for start in node.deps:
+            if start in complete:
+                continue
+            active = [start]
+            stack = [(start, iter(self.plan.packages[start].deps))]
+            while stack:
+                package, deps = stack[-1]
+                for dep in deps:
+                    if dep in active:
+                        chain = " -> ".join([*active[active.index(dep):], dep])
+                        raise GnbError(f"package dependency cycle: {chain}")
+                    if dep in complete:
+                        continue
+                    active.append(dep)
+                    stack.append((dep, iter(self.plan.packages[dep].deps)))
+                    break
+                else:
+                    stack.pop()
+                    active.pop()
+                    complete.add(package)
+                    if self.plan.packages[package].kind != "binary":
+                        order.append(package)
         return order
 
     def refresh(self, name: str, node: PackageNode) -> None:

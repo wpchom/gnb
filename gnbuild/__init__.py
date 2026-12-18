@@ -4,13 +4,13 @@ import argparse
 import sys
 from collections.abc import Sequence
 
-# Never leave __pycache__ directories behind (the ./gnb launcher also sets this before
+# Never leave __pycache__ directories behind (the ./gnb.py launcher also sets this before
 # importing this package, whose own bytecode would otherwise be written first).
 sys.dont_write_bytecode = True
 
 from . import log  # noqa: E402
 
-__version__ = "0.1.5"
+__version__ = "0.1.8"
 
 
 class GnbError(Exception):
@@ -32,7 +32,9 @@ def main(argv: list[str] | None = None, commands: Sequence | None = None) -> int
     if commands is None:
         commands = builtin_commands()
     parser = argparse.ArgumentParser(
-        prog="gnb", description="Package build tool based on GN and Ninja"
+        prog="gnb", description="Package build tool based on GN and Ninja",
+        epilog="Results go to stdout, progress and errors to stderr: "
+               "`gnb build out > log 2>&1` keeps both in one file.",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     subparsers = parser.add_subparsers(dest="command", required=True)

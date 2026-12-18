@@ -6,7 +6,7 @@ artifacts and system libraries it links. The requirements of a target are comple
 (they already include those of the targets it links); `link_deps` only say what to link.
 `render` turns one into the `BUILD.gn` that `gnb config`
 registers under `<out>/packages/<name>/`; that file builds the package with one GN action
-running its own ninja (see `runner.py`).
+per target, each running its own ninja (see `runner.py`).
 """
 
 import os
@@ -19,8 +19,8 @@ from . import gntext
 
 # What gnb generates in a package's registration, and what a target of the package may not be
 # called: one suffix per kind of generated name, so a reader can tell from the name alone what
-# it is. `<package>_build` is the action that builds the package, `<target>_public` the config
-# carrying a target's requirements, and `default` is every exported target.
+# it is. `<target>_build` is the action that builds a target, `<target>_public` the config
+# carrying its requirements, and `default` is every exported target.
 DEFAULT_TARGET = "default"
 PUBLIC_SUFFIX = "_public"
 BUILD_SUFFIX = "_build"
@@ -32,6 +32,10 @@ NAME_RE = re.compile(r"[A-Za-z0-9_.+-]+")
 CONFIG_VARIABLES = (
     "include_dirs", "defines", "cflags", "ldflags", "lib_dirs", "frameworks", "weak_frameworks",
     "framework_dirs",
+)
+# the config variables carrying paths (forward slashes in GN, whatever the host's separator)
+PATH_VARIABLES = (
+    "include_dirs", "lib_dirs", "frameworks", "weak_frameworks", "framework_dirs",
 )
 
 
@@ -64,22 +68,42 @@ class Interface:
     targets: dict[str, TargetInterface]
     exports: list[str]  # the targets consumers may name; `default` is all of them
 
-    def closure(self) -> list[TargetInterface]:
-        """The exported targets and everything they need, in dependency order."""
+    def closure(self, where: str = "") -> list[TargetInterface]:
+        """The exported targets and everything they need, in dependency order.
+
+        An explicit stack, so a chain of a thousand targets does not hit the recursion
+        limit; a cycle is reported instead of hanging.
+        """
+        prefix = f"{where}: " if where else ""
         order: list[TargetInterface] = []
-        seen: set[str] = set()
-
-        def visit(name: str) -> None:
-            if name in seen:
-                return
-            seen.add(name)
-            target = self.targets[name]
-            for dep in target.link_deps:
-                visit(dep)
-            order.append(target)
-
-        for name in self.exports:
-            visit(name)
+        complete: set[str] = set()
+        for start in self.exports:
+            if start in complete:
+                continue
+            if start not in self.targets:
+                raise GnbError(f"{prefix}exports unknown component {start!r}")
+            active = [start]
+            stack = [(start, iter(self.targets[start].link_deps))]
+            while stack:
+                name, deps = stack[-1]
+                for dep in deps:
+                    if dep in active:
+                        chain = " -> ".join([*active[active.index(dep):], dep])
+                        raise GnbError(f"{prefix}component dependency cycle: {chain}")
+                    if dep in complete:
+                        continue
+                    if dep not in self.targets:
+                        raise GnbError(
+                            f"{prefix}component {name!r} requires unknown component {dep!r}"
+                        )
+                    active.append(dep)
+                    stack.append((dep, iter(self.targets[dep].link_deps)))
+                    break
+                else:
+                    stack.pop()
+                    active.pop()
+                    complete.add(name)
+                    order.append(self.targets[name])
         return order
 
 
@@ -103,24 +127,32 @@ def built_files(interface: Interface, build_dir: Path) -> list[str]:
     """Every file the package builds under `build_dir`, once, relative to it.
 
     One target is not always one file: a GN `source_set` is its object files, and one with two
-    sources is two of them. Each has to be declared as an output of the action and named as one
+    sources is two of them. Each has to be declared as an output of an action and named as one
     of its targets, or a consumer asks for a file nothing builds.
     """
     found: list[str] = []
     for target in interface.closure():
-        items = ([target.artifact] if target.artifact else []) + target.libs
-        for item in items:
-            rel = _relative(item, build_dir)
-            if rel is not None and rel not in found:
+        for rel in target_files(target, build_dir):
+            if rel not in found:
                 found.append(rel)
+    return found
+
+
+def target_files(target: TargetInterface, build_dir: Path) -> list[str]:
+    """The files one target builds under `build_dir`, once, relative to it."""
+    found: list[str] = []
+    for item in ([target.artifact] if target.artifact else []) + target.libs:
+        rel = _relative(item, build_dir)
+        if rel is not None and rel not in found:
+            found.append(rel)
     return found
 
 
 def _check_names(closure: list[TargetInterface], where: str) -> None:
     """GN target names must be usable and not clash with what gnb generates.
 
-    The action is `<package>_build`, so the suffix alone covers it: a target named like it is
-    refused by the same rule that refuses `x_public`."""
+    The action of a target is `<target>_build`, so the suffix alone covers it: a target named
+    like it is refused by the same rule that refuses `x_public`."""
     for target in closure:
         name = target.name
         if name == DEFAULT_TARGET or name.endswith(GENERATED_SUFFIXES):
@@ -129,27 +161,34 @@ def _check_names(closure: list[TargetInterface], where: str) -> None:
             raise GnbError(f"{where}: {name!r} is not usable as a GN target name")
 
 
-def _lib_entries(target: TargetInterface, outdir: Path) -> list[str]:
-    """The config's `libs`: the target's own file as a path from the build directory, then the
-    entries its build system asks for (files, or names GN links as `-l<name>`).
+def _lib_entries(target: TargetInterface) -> list[str]:
+    """The config's `libs`: the target's own file and the entries its build system asks for
+    (files, or names GN links as `-l<name>`).
 
-    Every file under the output directory is written as `$root_build_dir/<rel>`, like the
-    action's outputs, so the action the file comes from is found by its declared path.
+    Files are always named by their absolute path: a registration is also imported into a
+    dependent package's own `gn gen`, where `$root_build_dir` is that package's nested build
+    directory rather than the project's output directory.
     """
-    entries = [_path_literal(target.artifact, outdir)] if target.artifact else []
-    return entries + [_path_literal(item, outdir) for item in target.libs]
+    entries = [_path_literal(target.artifact)] if target.artifact else []
+    return entries + [_path_literal(item) for item in target.libs]
 
 
-def _path_literal(artifact: str, outdir: Path) -> str:
-    rel = _relative(artifact, outdir)
-    return gntext.under("root_build_dir", rel) if rel else gntext.string(artifact)
+def _posix_entries(key: str, values: list[str]) -> list[str]:
+    """Path-valued config entries with `/` separators, the way GN spells every path."""
+    return [
+        item.replace("\\", "/") if key in PATH_VARIABLES else item for item in values
+    ]
+
+
+def _path_literal(artifact: str) -> str:
+    return gntext.string(artifact.replace("\\", "/"))
 
 
 def _target_lines(
-    interface: Interface, closure: list[TargetInterface], outdir: Path, action: str | None,
-    packages: list[str],
+    interface: Interface, closure: list[TargetInterface], outdir: Path,
+    waits: dict[str, list[str]], packages: list[str], *, build_actions: bool = True,
 ) -> list[str]:
-    """A config and a group per target, and `default`; the groups wait for `action`.
+    """A config and a group per target, and `default`; a group waits for its own actions.
 
     The config holds only what the target asks of its own consumers; the targets it links are
     its group's `public_deps`, so naming `a` links `b` and also gets `b`'s requirements — what
@@ -160,21 +199,21 @@ def _target_lines(
     """
     lines: list[str] = []
     for target in closure:
-        libs = _lib_entries(target, outdir)
+        libs = _lib_entries(target)
         lines.append(f'config("{target.name}{PUBLIC_SUFFIX}") {{')
         if libs:
             lines.append(f"  libs = [ {', '.join(libs)} ]")
         for key in CONFIG_VARIABLES:
             values = getattr(target, key)
             if values:
-                lines.append(f"  {key} = {gntext.literal(values)}")
+                lines.append(f"  {key} = {gntext.literal(_posix_entries(key, values))}")
         lines += ["}", ""]
         lines.append(f'group("{target.name}") {{')
         lines.append(f"  public_configs = [ \":{target.name}{PUBLIC_SUFFIX}\" ]")
         deps = [f'":{dep}"' for dep in target.link_deps]
         deps += [f'"{gnb_package(dep)}"' for dep in packages]
-        if action:
-            deps.append(f'":{action}"')
+        if build_actions:
+            deps += [f'":{action}"' for action in waits.get(target.name, [])]
         if deps:
             lines.append(f"  public_deps = [ {', '.join(deps)} ]")
         lines += ["}", ""]
@@ -186,56 +225,59 @@ def _target_lines(
 
 def gnb_package(name: str) -> str:
     """The GN label of another package's registration: its `default` group."""
-    return f"${{gnb_output_dir}}/packages/{name}:{DEFAULT_TARGET}"
+    return f"${{gnb_package_dir}}/{name}:{DEFAULT_TARGET}"
 
 
-def render(
-    package: str, interface: Interface, outdir: Path, where: str, build: BuildFiles | None = None,
-    packages: list[str] | None = None,
-) -> str:
-    """The registration `BUILD.gn` of a package: configs, a group per target, and `default`.
+def _action_lines(
+    closure: list[TargetInterface], build: BuildFiles, outdir: Path,
+) -> tuple[list[str], dict[str, list[str]]]:
+    """An action per target that builds files, and the actions each group waits for.
 
-    With `build` (where the package is built, its ninja and the runner) an action runs that
-    ninja, and the files it makes under that directory are the action's declared outputs, so
-    consumers wait for them; libraries outside it (system or imported ones) are only linked,
-    and `build=None` describes a package whose libraries already exist (prebuilt). A target
-    can be several files (a GN `source_set` is its object files), so every one of them is an
-    output and a target of the action.
+    A package builds several libraries (a CMake project's `lvgl` and `lvgl_demos`), so each
+    target gets its own action with its own outputs: a consumer naming one target builds that
+    library, not its siblings. The actions share the package's nested build directory, so
+    `runner.py` serializes their ninja runs with a lock. A file two targets name is an output
+    of the first action that declares it; a group that lists it waits for that action.
+
+    These actions are only rendered into the project's full registration; a package's own
+    graph imports the interface-only registration (`build=None`), which declares no output.
     """
-    closure = interface.closure()
-    action = package + BUILD_SUFFIX
-    _check_names(closure, where)
-
-    built = built_files(interface, build[0]) if build else []
-    lines = ["# Generated by gnb config; do not edit.", ""]
-    if built:  # a package of header-only targets, and a prebuilt one, has nothing to build
-        build_dir, ninja, runner = build
-        build_rel = Path(os.path.relpath(build_dir, outdir)).as_posix()
-        outputs = [gntext.under("root_build_dir", f"{build_rel}/{rel}") for rel in built]
-        gen_rel = Path(os.path.relpath(build_dir.parent / "gen", outdir)).as_posix()
-        depfile = gntext.under("root_build_dir", f"{gen_rel}/{package}.d")
-        targets = [gntext.string(rel) for rel in built]
-        # The nested build is the package's own, wherever this registration is imported:
-        # the project's graph and each dependent package's graph all run the same action.
-        ninja_literal = gntext.string(ninja)
-        build_literal = gntext.string(str(build_dir))
-        # An importing package's `gn gen` has this registration's outputs under *its* build
-        # directory; the runner links the one real file to each such place.
-        links: list[str] = []
-        for rel, declared in zip(built, outputs):
-            source = gntext.string(str(Path(build_dir) / rel))
-            links += [gntext.string("--link"), source, f"rebase_path({declared}, root_build_dir)"]
+    build_dir, ninja, runner = build
+    build_rel = Path(os.path.relpath(build_dir, outdir)).as_posix()
+    gen_rel = Path(os.path.relpath(build_dir / "gen", outdir)).as_posix()
+    ninja_literal = gntext.string(ninja)
+    build_literal = gntext.string(str(build_dir).replace("\\", "/"))
+    owner: dict[str, str] = {}  # file -> the target whose action declares it
+    waits: dict[str, list[str]] = {}
+    lines: list[str] = []
+    for target in closure:
+        action = target.name + BUILD_SUFFIX
+        files = target_files(target, build_dir)
+        own = [rel for rel in files if rel not in owner]
+        foreign = sorted({owner[rel] for rel in files if rel in owner})
+        # an action whose target the group already links needs no separate wait
+        foreign = [name for name in foreign if name not in target.link_deps]
+        if own or foreign:
+            waits[target.name] = ([action] if own else []) + [
+                name + BUILD_SUFFIX for name in foreign
+            ]
+        if not own:
+            continue
+        for rel in own:
+            owner[rel] = target.name
+        outputs = [gntext.under("root_build_dir", f"{build_rel}/{rel}") for rel in own]
+        depfile = gntext.under("root_build_dir", f"{gen_rel}/{target.name}.d")
+        targets = [gntext.string(rel) for rel in own]
         args = [
             gntext.string("--depfile"), f"rebase_path({depfile}, root_build_dir)",
             gntext.string("--output"), f"rebase_path({outputs[0]}, root_build_dir)",
             gntext.string("--dir"), build_literal,
-            *links,
             gntext.string("--ninja"), ninja_literal, gntext.string("--targets"), *targets,
             gntext.string("--"), ninja_literal, gntext.string("-C"), build_literal, *targets,
         ]
         lines += [
             f'action("{action}") {{',
-            f"  script = {gntext.string(str(runner))}",
+            f"  script = {gntext.string(runner.as_posix())}",
             f"  outputs = [ {', '.join(outputs)} ]",
             f"  depfile = {depfile}",
             "  args = [",
@@ -244,9 +286,33 @@ def render(
             "}",
             "",
         ]
+    return lines, waits
+
+
+def render(
+    package: str, interface: Interface, outdir: Path, where: str, build: BuildFiles | None = None,
+    packages: list[str] | None = None, *, interface_only: bool = False,
+) -> str:
+    """The registration `BUILD.gn` of a package: configs, a group per target, and `default`.
+
+    With `build` (where the package is built, its ninja and the runner) an action per target
+    runs that ninja for the target's own files, and the files it makes under that directory
+    are the action's declared outputs, so consumers wait for them; libraries outside it
+    (system or imported ones) are only linked, and `build=None` describes a package whose
+    libraries already exist (prebuilt). A target can be several files (a GN `source_set` is
+    its object files), so every one of them is an output and a target of the action.
+    `interface_only` renders the registration a package's own `gn gen` imports: the same
+    configs and groups, with no actions, outputs, or waitee edges.
+    """
+    closure = interface.closure(where)
+    _check_names(closure, where)
+    lines = ["# Generated by gnb config; do not edit.", ""]
+    waits: dict[str, list[str]] = {}
+    if build and not interface_only:
+        actions, waits = _action_lines(closure, build, outdir)
+        lines += actions
     lines += _target_lines(
-        interface, closure, outdir, action if built else None, packages or [],
+        interface, closure, outdir, waits, packages or [], build_actions=build is not None
+        and not interface_only,
     )
     return "\n".join(lines)
-
-

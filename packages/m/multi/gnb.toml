@@ -1,0 +1,11 @@
+name = "multi"
+kind = "source"
+
+[versions.default]
+url = "."
+entry = "CMakeLists.txt"
+
+[versions.default.exports]
+libs = ["a"]
+
+[versions."1.0.0"]

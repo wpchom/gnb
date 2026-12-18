@@ -72,10 +72,10 @@ class PrebuiltBackend(ExternalBackend):
                 f"described by a {BUILD_FILE} beside its recipe"
             ) from error
         text = utils.expand_variables(text, {
-            "srcdir": node.root,
-            "pkgdir": str(template.parent),
+            "srcdir": utils.posix(node.root),
+            "pkgdir": utils.posix(template.parent),
             "version": node.version,
-            "project_dir": self.plan.project.root,
+            "project_dir": utils.posix(self.plan.project.root),
         })
         if "${" in text:
             left = text[text.index("${"):].split("}")[0] + "}"
@@ -85,23 +85,18 @@ class PrebuiltBackend(ExternalBackend):
             )
         return text
 
-    def configure(self, name: str, node: PackageNode, configs: dict | None = None, *,
-                  dropped: list[str] = ()) -> None:
+    def configure(self, name: str, node: PackageNode, *, dropped: list[str] = ()) -> None:
         """Prepare the build directory and generate; `ExternalBackend.configure` needs an
-        `entry` a prebuilt package does not have, so the `gn gen` above is all there is."""
+        `entry` a prebuilt package does not have, so the `gn gen` above is all there is.
+        `dropped` is ignored: nothing here takes options."""
         self._interfaces.pop(name, None)
         self._cps.pop(name, None)
         Path(node.builddir).mkdir(parents=True, exist_ok=True)
-        self._run_configure(name, node, [])
+        self._run_configure(name, node)
 
-    def _run_configure(
-        self, name: str, node: PackageNode, dropped: list[str], configs: dict | None = None
-    ) -> None:
+    def _run_configure(self, name: str, node: PackageNode) -> None:
         """Root a `gn gen` at the package's registration directory, where the recipe's
-        `BUILD.gn` lands with its variables replaced.
-
-        `configs` and `dropped` are ignored: nothing here compiles, the files the
-        `BUILD.gn` names are already there."""
+        `BUILD.gn` lands with its variables replaced."""
         text = self._text(name, node)
         root = self.package_dir(name)
         root.mkdir(parents=True, exist_ok=True)
@@ -109,8 +104,11 @@ class PrebuiltBackend(ExternalBackend):
         if not registered.is_file() or registered.read_text(encoding="utf-8") != text:
             utils.atomic_write(registered, text)
         dotfile = Path(node.builddir) / PACKAGE_DOTFILE
+        output = utils.posix(utils.gn_label_path(self.outdir))
+        directory = f"{output}/packages" if node.is_project else f"{output}/interfaces"
         utils.atomic_write(dotfile, self._gn_backend.dotfile_text(
             name, node.version, str(root), node.configs, node.options,
+            package_dir=directory,
         ))
         self._gn_backend._gn(
             ["gen", str(node.builddir), "--ide=json"], root, dotfile, f"package {name!r}: gn gen",
@@ -118,6 +116,9 @@ class PrebuiltBackend(ExternalBackend):
         self._generated.add(name)
 
     def render_registration(self, name: str, node: PackageNode) -> str:
+        return self._text(name, node)
+
+    def render_interface_registration(self, name: str, node: PackageNode) -> str:
         return self._text(name, node)
 
     def _introspect_targets(self, name: str, node: PackageNode) -> Interface:

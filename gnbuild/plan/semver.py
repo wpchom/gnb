@@ -2,8 +2,9 @@
 
 Supports optional ``^``/``~`` op, 1-3 numeric parts, ``v`` prefix tolerated,
 missing parts are wildcards (exact match) or zero-padded with npm range
-semantics. Prerelease versions never satisfy a spec; build metadata
-and prerelease suffixes are stripped before numeric comparison.
+semantics. A range never matches a prerelease; an exact prerelease spec
+matches only itself. Build metadata and prerelease suffixes are stripped
+before numeric comparison.
 """
 
 from collections.abc import Iterable
@@ -14,6 +15,7 @@ from dataclasses import dataclass
 class Constraint:
     parts: tuple[int, ...]  # 1-3 numeric parts
     op: str  # '', '^', '~' or '*'
+    exact: str = ""  # the normalised spec when it is an exact prerelease, else ""
 
 
 @dataclass(frozen=True)
@@ -30,6 +32,11 @@ def _numbers(version: str) -> tuple[int, int, int]:
     parts = v.split(".")
     _check_parts(parts, version)
     return tuple(int(p) for p in parts) + (0,) * (3 - len(parts))
+
+
+def _normalise(version: str) -> str:
+    """The version with a leading `v` and build metadata dropped; the prerelease stays."""
+    return version.strip().lstrip("v").split("+", 1)[0]
 
 
 def _strip(version: str) -> str:
@@ -58,12 +65,17 @@ def parse_constraint(spec: str) -> Constraint:
     parts = _strip(spec).split(".")
     _check_parts(parts, spec)
     parts = tuple(int(p) for p in parts)
-    return Constraint(parts=parts, op=op)
+    # an exact prerelease pin matches only itself; a range never reaches one
+    normalised = _normalise(spec)
+    exact = normalised if op == "" and "-" in normalised else ""
+    return Constraint(parts=parts, op=op, exact=exact)
 
 
 def satisfies(rule: Constraint, version: str) -> bool:
+    if rule.exact:
+        return _normalise(version) == rule.exact
     if "-" in version.split("+", 1)[0]:
-        return False  # prereleases never match
+        return False  # a range never matches a prerelease
     if rule.op == "*":
         return True
     v = _numbers(version)

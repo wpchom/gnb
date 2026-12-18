@@ -4,7 +4,7 @@ import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from .. import GnbError, log, utils
+from .. import GnbError, log, resources, utils
 from ..package import repos, sources
 from ..package.cache import Cache
 from ..package.download import DownloadSettings
@@ -14,7 +14,6 @@ from .nodes import PackageNode, ProfileNode, ProjectNode
 from .solver import Solver
 from .toolchain import Toolchain
 
-PLAN_SCHEMA = 1
 PLAN_FILE = "build.json"
 
 # compiler launchers tried, in order, when a profile omits `launcher`
@@ -39,8 +38,8 @@ def _package_toolchain(
             "the profile's toolchain"
         )
     variables = {
-        "project_dir": str(project_dir), "pkgdir": str(directory), "srcdir": node.root,
-        "version": node.version,
+        "project_dir": utils.posix(project_dir), "pkgdir": utils.posix(directory),
+        "srcdir": utils.posix(node.root), "version": node.version,
     }
     table = tomlparse.load_toolchain(file, variables, Path(node.root))
     sysroot = table.get("sysroot")
@@ -64,9 +63,11 @@ def _resolve_toolchain(
         file = Path(wanted)
         file = (file if file.is_absolute() else profile.path.parent / file).resolve()
         return Toolchain.from_table(str(file), tomlparse.load_toolchain(file)), file
-    file = tomlparse.BUILTIN_TOOLCHAINS / f"{wanted}.toml"
+    file = resources.builtin_toolchains() / f"{wanted}.toml"
     if not file.is_file():
-        builtin = ", ".join(sorted(p.stem for p in tomlparse.BUILTIN_TOOLCHAINS.glob("*.toml")))
+        builtin = ", ".join(
+            sorted(p.stem for p in resources.builtin_toolchains().glob("*.toml"))
+        )
         raise GnbError(
             f"{profile.path}: toolchain {wanted!r} is neither a builtin ({builtin}), a .toml "
             "file nor a package (@name)"
@@ -118,14 +119,15 @@ class Plan:
 
     @staticmethod
     def fetch_repos(
-        root: Path, cache: Path | None = None, settings: DownloadSettings = DownloadSettings()
+        root: Path, cache: Path, settings: DownloadSettings = DownloadSettings()
     ) -> list[Path]:
         """The recipe repositories of the project at `root` as local directories, in lookup
         order. This is the step that may fetch remote ones into the cache (on first use);
         `Plan.create` only reads."""
         root = Path(root).resolve()
-        cache = Cache(cache if cache is not None else Cache.default_root())
-        return repos.local_dirs(tomlparse.load_project(root).repos, root, cache, settings)
+        return repos.local_dirs(
+            tomlparse.load_project(root).repos, root, Cache.with_fallback(cache), settings
+        )
 
     @classmethod
     def create(
@@ -160,7 +162,7 @@ class Plan:
         config_file = root / tomlparse.GNB_TOML
         extra_configs = validate.configs(config_file, "config overrides", configs or {})
         extra_options = validate.options(config_file, "option overrides", options or {})
-        cache = Cache(cache if cache is not None else Cache.default_root())
+        cache = Cache.with_fallback(cache if cache is not None else project.cache_root())
         log.debug(f"project {root}, profile {selected.name}, cache {cache.root}")
         if directories is None:
             directories = repos.existing_dirs(project.repos, root)
@@ -193,7 +195,12 @@ class Plan:
 
     @classmethod
     def load(cls, outdir: Path) -> "Plan":
-        """Read <out>/build.json, as written by `gnb config`."""
+        """Read `<out>/build.json`, as written by `gnb config`.
+
+        One written by another gnb shape is refused like a corrupt one, with the command
+        that fixes it: a newer gnb does not read an older plan (README: no backward
+        compatibility), and the fields a plan must now have are what says so.
+        """
         path = Path(outdir).resolve() / PLAN_FILE
         try:
             plan = _read_plan(path)
@@ -205,15 +212,16 @@ class Plan:
 
     def replan(self) -> "Plan":
         """The plan `gnb config` would make now from the arguments recorded in this one (project
-        directory, profile, cache, overrides, download settings): edited inputs are read again.
-        Remote recipe repositories are fetched, as `gnb config` does before `create`. A package
-        keeps its selected version while the constraints allow it: a newer release of a recipe
-        does not move a build that is only cleaned; raising a constraint does."""
-        root, cache = Path(self.project.root), Path(self.cache)
+        directory, profile, overrides, download settings; the cache is read again from the
+        project's gnb.toml, as at `config` time): edited inputs are read again. Remote recipe
+        repositories are fetched, as `gnb config` does before `create`. A package keeps its
+        selected version while the constraints allow it: a newer release of a recipe does not
+        move a build that is only cleaned; raising a constraint does."""
+        root = Path(self.project.root)
         return Plan.create(
             root, Path(self.project.builddir), Path(self.profile.path),
             configs=self.project.config_overrides, options=self.project.option_overrides,
-            cache=cache, directories=Plan.fetch_repos(root, cache, self.download),
+            directories=Plan.fetch_repos(root, tomlparse.load_project(root).cache_root(), self.download),
             settings=self.download,
             previous={
                 name: node.version for name, node in self.packages.items()
@@ -236,9 +244,14 @@ class Plan:
 
     @classmethod
     def from_json(cls, data: object, path: Path) -> "Plan":
-        """Validate decoded build.json; malformed or foreign data raises GnbError."""
-        schema = data.get("schema") if isinstance(data, dict) else None
-        if type(schema) is not int or schema != PLAN_SCHEMA:
+        """Validate decoded build.json; malformed or foreign data raises GnbError.
+
+        There is no version field: every node below requires each of its fields, present
+        and of its type (`_Node.from_json`), so a plan written by another gnb shape fails
+        here by what it lacks. A field that merely changed meaning would not — that is a
+        change to say out loud, not to version.
+        """
+        if not isinstance(data, dict):
             raise GnbError(f"invalid generated configuration: {path}")
         for key, kind in (
             ("cache", str), ("profile", dict), ("project", dict), ("packages", dict),
@@ -276,7 +289,7 @@ class Plan:
         )
 
     def to_json(self) -> dict:
-        return {"schema": PLAN_SCHEMA, **asdict(self)}
+        return asdict(self)
 
     def dumps(self) -> str:
         try:
@@ -286,10 +299,13 @@ class Plan:
         except (TypeError, ValueError) as error:
             raise GnbError(f"configuration is not JSON-compatible: {error}") from error
 
-    def fetch_sources(self) -> None:
-        """Make every package source available in the cache, dependencies first; the
-        synthesized project node has no url, so nothing fetches it."""
-        cache = Cache(self.cache)
+    def fetch_sources(self) -> bool:
+        """Make every package source available, dependencies first; the synthesized project
+        node has no url, so nothing fetches it. Returns whether a source was found in the
+        fallback cache, at a path other than the one this plan recorded: the plan is
+        corrected in memory then (`write` publishes it)."""
+        cache = Cache.with_fallback(Path(self.cache))
+        moved = False
         for name in self.order:
             node = self.packages[name]
             if not node.url:
@@ -298,19 +314,33 @@ class Plan:
                 name, node.version, node.url, node.hash, cache, Path(node.recipe).parent,
                 self.download,
             )
-            if str(path) != node.root:
+            if str(path) == node.root:
+                continue
+            # the source was found in the fallback: what was planned relative to the
+            # planned source directory moves with it
+            if cache.fallback is None or path != cache.fallback.package_dir(name, node.version):
                 raise GnbError(f"{name}: fetched to {path}, but the plan expects {node.root}")
+            if name == self.profile.toolchain.package:
+                self.profile.toolchain = self.profile.toolchain.moved_source(node, Path(path))
+            node.move_source(Path(path))
+            moved = True
+        return moved
 
     def write(self) -> Path:
-        """Atomically publish the plan (mode 0600); refuse foreign or corrupt files."""
+        """Atomically publish the plan (mode 0600); refuse foreign or corrupt files.
+
+        The file already there is only asked which project it belongs to: a plan written by
+        another gnb shape is upgraded in place (its own fields are not read), while one that
+        is not a plan at all, or names another output directory, is never overwritten.
+        """
         path, outdir = self.path, Path(self.project.builddir)
         text = self.dumps()
         try:
-            saved = _read_plan(path)
-            if saved is not None:
-                if (saved.project.root, saved.project.builddir) != (self.project.root, self.project.builddir):
+            identity = _plan_identity(path)
+            if identity is not None:
+                if identity != (self.project.root, self.project.builddir):
                     raise GnbError(f"{outdir} belongs to another project or output directory")
-                if saved.dumps() == text:
+                if path.read_text(encoding="utf-8") == text:
                     path.chmod(0o600)
                     return path
             utils.ensure_ignored_dir(outdir)
@@ -320,16 +350,52 @@ class Plan:
         return path
 
 
-def _read_plan(path: Path) -> Plan | None:
-    """The validated plan at `path`, or None if absent; links are refused."""
+def _refuse_links(path: Path) -> bool:
+    """True when `path` holds a plan to read; links are refused (a shared file is not ours)."""
     if path.is_symlink():
         raise GnbError(f"refusing symlink configuration: {path}")
     if not path.exists():
-        return None
+        return False
     if path.stat().st_nlink > 1:
         raise GnbError(f"refusing hard link configuration: {path}")
+    return True
+
+
+def _decode(path: Path) -> object:
+    """The JSON at `path`: a file that is not JSON is refused as corrupt."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
     except ValueError as error:
         raise GnbError(f"invalid generated configuration {path}: {error}") from error
-    return Plan.from_json(data, path)
+
+
+def _plan_identity(path: Path) -> tuple[str, str] | None:
+    """The `(project root, build directory)` a plan at `path` claims, None if absent.
+
+    That pair is all a plan says about *which* output directory it belongs to, so it is
+    what decides whether another plan may replace it — a plan whose fields this gnb does
+    not know can still be recognized as this directory's and upgraded. A plan older than
+    the `builddir` field is at its build directory by construction.
+    """
+    if not _refuse_links(path):
+        return None
+    data = _decode(path)
+    project = data.get("project") if isinstance(data, dict) else None
+    if not isinstance(project, dict) or not isinstance(project.get("root"), str):
+        raise GnbError(f"invalid generated configuration: {path}")
+    # a plan sits in its own build directory, and always said which project it is for
+    builddir = project.get("builddir")
+    if builddir is not None and not isinstance(builddir, str):
+        raise GnbError(f"invalid generated configuration: {path}")
+    return project["root"], builddir or str(path.parent.resolve())
+
+
+def _read_plan(path: Path) -> Plan | None:
+    """The validated plan at `path`, or None if absent; links are refused."""
+    if not _refuse_links(path):
+        return None
+    data = _decode(path)
+    try:
+        return Plan.from_json(data, path)
+    except GnbError as error:
+        raise GnbError(f"{error}; run `gnb config` to write this gnb's plan again") from error

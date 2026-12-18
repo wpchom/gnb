@@ -8,13 +8,19 @@ from pathlib import Path
 
 from .. import GnbError, utils
 from . import target as platform_target
-from .toolchain import Toolchain
+from .toolchain import WHOLE_ARCHIVE_PARTS, Toolchain
 
 # option keys (cmake -D / GN args): identifiers, uppercase allowed
 _OPTION_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
-_SCALARS = (str, bool, int, float)  # float only reaches the request tables; a declared
-# option (the recipe's [versions.<key>.options] defaults) is bool/int/str/list, the types
-# gnb can merge
+# GN has no float syntax, and every option is rendered into GN text (info.gni or .gn)
+_SCALARS = (str, bool, int)
+
+
+def _has_float(value: object) -> bool:
+    """Whether a TOML scalar/list value holds a float (including NaN/Inf)."""
+    if isinstance(value, float):
+        return True
+    return isinstance(value, list) and any(isinstance(item, float) for item in value)
 
 
 def table_fields(path: Path | str, where: str, table: object, allowed: set[str]) -> None:
@@ -69,11 +75,25 @@ def version_platforms(path: Path, where: str, value: object) -> dict:
 
 
 def toolchain(path: Path | str, where: str, value: object) -> dict:
-    """A toolchain table: only known keys, all strings."""
+    """A toolchain table: only known keys; the tools and the style are strings, the
+    `[whole_archive]` spelling a table of flag lists."""
     table_fields(path, where, value, set(Toolchain.table_keys()))
-    for key, text in value.items():
-        if not isinstance(text, str):
+    for key, entry in value.items():
+        if key == "whole_archive":
+            whole_archive(path, f"{where}.whole_archive", entry)
+        elif not isinstance(entry, str):
             raise GnbError(f"{path}: {where} {key} must be a string")
+    return value
+
+
+def whole_archive(path: Path | str, where: str, value: object) -> dict:
+    """A linker's whole-archive spelling: `begin`, `each` and `end`, each a list of flags."""
+    table_fields(path, where, value, set(WHOLE_ARCHIVE_PARTS))
+    for part, flags in value.items():
+        if not isinstance(flags, list) or not all(
+            isinstance(flag, str) and flag for flag in flags
+        ):
+            raise GnbError(f"{path}: {where}.{part} must be a list of flags")
     return value
 
 
@@ -93,6 +113,11 @@ def options(path: Path | str, where: str, value: object) -> dict:
             raise GnbError(f"{path}: {where}: invalid option key {key!r}")
         if isinstance(val, dict):
             raise GnbError(f"{path}: {where}.{key}: nested tables are not supported")
+        if _has_float(val):
+            raise GnbError(
+                f"{path}: {where}.{key}: float options are not supported (GN has no "
+                "float literal)"
+            )
         if not isinstance(val, _SCALARS) and not (
             isinstance(val, list) and all(isinstance(v, _SCALARS) for v in val)
         ):
@@ -103,14 +128,14 @@ def options(path: Path | str, where: str, value: object) -> dict:
 def declared_options(path: Path | str, where: str, value: object) -> dict:
     """A recipe's declared option defaults: bool/int/string/list — the types whose
     merge rule gnb knows (booleans maximize, lists union, the rest must agree)."""
-    checked = options(path, where, value)
-    for key, val in checked.items():
-        if isinstance(val, float):
-            raise GnbError(
-                f"{path}: {where}.{key}: a declared option is a bool, int, string or "
-                "list, not a float"
-            )
-    return checked
+    if isinstance(value, dict):
+        for key, val in value.items():
+            if _has_float(val):
+                raise GnbError(
+                    f"{path}: {where}.{key}: a declared option is a bool, int, string or "
+                    "list, not a float"
+                )
+    return options(path, where, value)
 
 
 def configs(path: Path | str, where: str, value: object) -> dict:
@@ -121,6 +146,28 @@ def configs(path: Path | str, where: str, value: object) -> dict:
         if not isinstance(val, list) or not all(isinstance(v, _SCALARS) for v in val):
             raise GnbError(f"{path}: {where} {key} must be a list of scalars")
     return value
+
+
+def dependency_platforms(path: Path | str, where: str, value: object) -> tuple[str, ...]:
+    """A dependency entry's `platform`: one `<os>` (every cpu of it) or `<os>-<cpu>`, or a
+    list of them; the dependency is for those targets only (the profile's, this host
+    when it builds natively)."""
+    if value is None:
+        return ()
+    items = (value,) if isinstance(value, str) else value
+    if not isinstance(items, (list, tuple)) or not items or not all(
+        isinstance(item, str) for item in items
+    ):
+        raise GnbError(f"{path}: {where} platform must be a string or a list of strings")
+    for item in items:
+        os_name, _, cpu = item.partition("-")
+        if os_name not in platform_target.OSES or (cpu and cpu not in platform_target.CPUS):
+            raise GnbError(
+                f"{path}: {where} platform {item!r} is not <os> or <os>-<cpu>; os is one of "
+                f"{', '.join(platform_target.OSES)} and cpu one of "
+                f"{', '.join(platform_target.CPUS)}"
+            )
+    return tuple(items)
 
 
 def platform(path: Path, table: dict) -> platform_target.Target:

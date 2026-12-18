@@ -1,0 +1,148 @@
+# lvgl_image: convert images to LVGL C arrays with the converter of the lvgl package
+# (scripts/lvgl_image.py) and compile them with the target that depends on this one. The
+# converter checks formats and parameters and reports its own errors; this only passes
+# them on.
+#
+#   lvgl_image("icons") {
+#     inputs = [
+#       {
+#         src = "assets/power.png"
+#         name = "icon_power"              # the C symbol; the file is <name>.c
+#         format = "ARGB8888"              # --format (default ARGB8888)
+#       },
+#       {
+#         src = "assets/logo.png"
+#         name = "img_logo"
+#         compress = "NONE"                # a key here overrides the default of `args`
+#       },
+#     ]
+#     args = {                             # optional defaults for every image
+#       format = "I8"
+#       compress = "NONE"                  # NONE, RLE or LZ4; omitted: what lv_conf.h allows
+#       dpi = 320                          # --dpi: this artwork is 2x (96 px = 48 dp); 0 = as-is
+#       align = 4                          # --align (stride alignment in bytes)
+#       background = "0xffffff"            # --background (formats without alpha)
+#       filter = "lanczos3"                # auto, nearest, box, bilinear or lanczos3
+#       premultiply = true                 # --premultiply
+#       rgb565dither = true                # --rgb565dither
+#     }
+#     deps = [ ":lvgl" ]                   # the generated sources include lvgl.h
+#   }
+#
+# The image is rasterised for the project's DPI (LV_DPI_DEF of its lv_conf.h, the
+# LV_BUILD_CONF_PATH option of the lvgl package): round(px * screen_dpi / dpi), where `dpi`
+# is the artwork's own DPI. `dpi = 0` keeps the source pixels; 160 is 1x art; 320 is 2x
+# art. Compression follows the same
+# lv_conf.h: LZ4, else RLE, when LV_BIN_DECODER_RAM_LOAD is on, else none. An explicit
+# compress needs the decoder enabled there. The image is converted again when lv_conf.h or
+# an argument changes. Declare it with LV_IMAGE_DECLARE(<name>).
+
+template("lvgl_image") {
+  # the lvgl package of the plan: where its wrapper is, and the project's lv_conf.h
+  import("${gnb_output_dir}/packages/lvgl/info.gni")
+  _wrapper = gnb_pkg_info.pkgdir + "/scripts/lvgl_image.py"
+  _output = "$target_gen_dir/$target_name"
+  _converted = []
+  _names = []
+
+  foreach(_input, invoker.inputs) {
+    assert(defined(_input.src) && defined(_input.name),
+           "lvgl_image(\"$target_name\"): every input needs src and name")
+    _src = _input.src
+    _name = _input.name
+    assert(filter_include(_names, [ _name ]) == [],
+           "lvgl_image(\"$target_name\"): the symbol \"$_name\" is used twice")
+    _names += [ _name ]
+    _options = {
+    }  # GN refuses to replace a nonempty scope left by the previous image
+    _options = {
+      if (defined(invoker.args)) {
+        forward_variables_from(invoker.args, "*")
+      }
+      forward_variables_from(_input,
+                             "*",
+                             [
+                               "src",
+                               "name",
+                             ])
+    }
+    _target = "${target_name}_${_name}"
+
+    action(_target) {
+      script = _wrapper
+      sources = [ _src ]
+      outputs = [ "$_output/${_name}.c" ]
+      depfile = "${outputs[0]}.d"
+      args = [
+        "--plan",
+        rebase_path("${gnb_output_dir}/build.json", root_build_dir),
+        "--depfile",
+        rebase_path(depfile, root_build_dir),
+        "--output",
+        rebase_path(outputs[0], root_build_dir),
+        "--name",
+        _name,
+      ]
+      if (defined(_options.compress)) {
+        args += [
+          "--compress",
+          _options.compress,
+        ]
+      }
+      _format = "ARGB8888"
+      if (defined(_options.format)) {
+        _format = _options.format
+      }
+      args += [
+        "--format",
+        _format,
+      ]
+      if (defined(_options.dpi)) {
+        args += [
+          "--dpi",
+          "${_options.dpi}",
+        ]
+      }
+      if (defined(_options.align)) {
+        args += [
+          "--align",
+          "${_options.align}",
+        ]
+      }
+      if (defined(_options.background)) {
+        args += [
+          "--background",
+          "${_options.background}",
+        ]
+      }
+      if (defined(_options.filter)) {
+        args += [
+          "--filter",
+          _options.filter,
+        ]
+      }
+      if (defined(_options.premultiply) && _options.premultiply) {
+        args += [ "--premultiply" ]
+      }
+      if (defined(_options.rgb565dither) && _options.rgb565dither) {
+        args += [ "--rgb565dither" ]
+      }
+      args += [ rebase_path(_src, root_build_dir) ]
+    }
+    _converted += [ ":$_target" ]
+  }
+
+  source_set(target_name) {
+    sources = []
+    deps = _converted
+    foreach(_target, _converted) {
+      sources += get_target_outputs(_target)
+    }
+    if (defined(invoker.deps)) {
+      deps += invoker.deps
+    }
+    if (defined(invoker.defines)) {
+      defines = invoker.defines
+    }
+  }
+}

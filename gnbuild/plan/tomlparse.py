@@ -16,9 +16,10 @@ Identity keys (all optional except name):
     license = "..."
     repos = ["packages/"]             # recipe dirs, relative to the project dir;
                                       # a recipe may write it, and it is ignored
+    cache = ".gnb"                    # package cache, relative to the project dir (~/.gnb when
+                                      # omitted); a recipe may write it, and it is ignored
 
 Version tables: "default" is the fallback template, every other key a pin
-overlaid on it field by field (selected by the solver or `inputs.select_version`):
 
     [versions.default]
     url = "..."                       # git, archive or local path (default ".")
@@ -40,6 +41,7 @@ overlaid on it field by field (selected by the solver or `inputs.select_version`
     version = "..."                   # spec: "", "9.6.0", "^9.6", ...
     options = {KEY = "value", ...}    # package options; ${project_dir} expands later
     configs = {defines = ["FEATURE"]} # package compile flags
+    platform = "linux"              # only for some targets: <os> or <os>-<cpu>, or a list of them
 
     [versions.default.configs]         # the package's own compile flags
     cflags = ["-O2"]
@@ -91,14 +93,12 @@ import re
 import tomllib
 from pathlib import Path
 
-from .. import GnbError, utils
+from .. import GnbError, resources, utils
 from . import validate
 from .inputs import Dependency, Profile, Project, Recipe, RecipeVersion
 from .toolchain import Toolchain
 
 GNB_TOML = "gnb.toml"
-BUNDLED_PROFILE = Path(__file__).resolve().parent.parent / "profiles" / "none.toml"
-BUILTIN_TOOLCHAINS = Path(__file__).resolve().parent.parent / "toolchains"
 TOOLCHAIN_FILE = "toolchain.toml"  # a package's toolchain, beside its gnb.toml
 HOST_TOOLCHAIN = "host"
 # toolchain spellings: `@package`, a builtin name, or a .toml path (relative or absolute)
@@ -124,12 +124,17 @@ def _load_dependencies(path: Path, where: str, value) -> dict[str, Dependency]:
     for name, table in value.items():
         validate.package_name(path, name)
         dep_where = f"[{where}.{name}]"
-        validate.table_fields(path, dep_where, table, {"version", "options", "configs"})
+        # `platform` filters a dependency by target; an override is found by name, so it has none
+        allowed = {"version", "options", "configs"} | (
+            set() if where == "packages.override" else {"platform"}
+        )
+        validate.table_fields(path, dep_where, table, allowed)
         deps[name] = Dependency(
             name=name,
             version=str(table.get("version", "")),
             options=validate.options(path, f"{dep_where}.options", table.get("options", {})),
             configs=validate.configs(path, f"{dep_where}.configs", table.get("configs", {})),
+            platforms=validate.dependency_platforms(path, dep_where, table.get("platform")),
         )
     return deps
 
@@ -148,7 +153,7 @@ def load_package(root: Path) -> Recipe:
         )
     validate.table_fields(
         path, GNB_TOML, data,
-        {"name", "kind", "version", "description", "license", "repos", "versions"},
+        {"name", "kind", "version", "description", "license", "repos", "versions", "cache"},
     )
 
     if "name" not in data:
@@ -160,8 +165,10 @@ def load_package(root: Path) -> Recipe:
     for key in ("version", "description", "license"):
         if not isinstance(data.get(key, ""), str):
             raise GnbError(f"{path}: {key} must be a string")
-    # a recipe's `repos` parses and is ignored; a project's defaults to ["packages"]
     repos = validate.paths(path, "repos", data.get("repos", []))
+    cache = data.get("cache")
+    if cache is not None and (not isinstance(cache, str) or not cache):
+        raise GnbError(f"{path}: cache must be a path")
 
     raw = data.get("versions", {})
     if not isinstance(raw, dict):
@@ -176,6 +183,7 @@ def load_package(root: Path) -> Recipe:
         name=name, kind=kind, versions=versions,
         version=data.get("version", ""), repos=repos,
         description=data.get("description", ""), license=data.get("license", ""),
+        cache=cache,
     )
 
 
@@ -263,6 +271,7 @@ def load_project(root: Path) -> Project:
         license=recipe.license,
         url=default.url,
         entry=default.entry,
+        cache=recipe.cache,
     )
 
 
@@ -284,7 +293,7 @@ def load_toolchain(
 
 
 def load_profile(path: Path | None) -> Profile:
-    path = (BUNDLED_PROFILE if path is None else path).resolve()
+    path = (resources.bundled_profile() if path is None else path).resolve()
 
     data = _read(path)
     # [profile] holds name/toolchain/launcher; [platform] the target; [configs]/[options]

@@ -6,25 +6,49 @@ from pathlib import Path
 from .. import GnbError, log
 from ..package import sources
 from ..package.cache import Cache
-from ..plan import recipes
+from ..plan import recipes, tomlparse
 from . import Command, add_download_args, read_download_settings
 
 
 class _PackageAction(Command):
-    """A cache action: -g selects the cache, pkgname names the package."""
+    """A cache action on a project's own cache: the one its `gnb.toml` names with `cache`
+    (a path relative to it). The global `~/.gnb` is never the target, not even for a
+    project that names no cache: deciding between the two by which directory the command
+    was run from deletes the wrong one too easily. `list`, `clean` and `remove` read and
+    write that cache only; `fetch` reads `~/.gnb` as its fallback, as a build does."""
 
     pkgname_nargs: str | None = None
 
     def add_args(self, parser: argparse.ArgumentParser) -> None:
         parser.add_argument("pkgname", nargs=self.pkgname_nargs, help="package name")
         parser.add_argument(
-            "-g", "--global", dest="global_cache", action="store_true",
-            help="use the global cache ~/.gnb instead of ./.gnb",
+            "-b", "--projectdir", type=Path, default=Path.cwd(),
+            help="project directory (default: the current one)",
         )
 
     @staticmethod
-    def cache(args: argparse.Namespace) -> Cache:
-        return Cache(Cache.default_root(args.global_cache))
+    def cache(args: argparse.Namespace, *, fallback: bool = True) -> Cache:
+        """The project's own cache, as `--projectdir` names it; a project with no `gnb.toml`,
+        or one whose `gnb.toml` names no `cache`, has none: nothing is guessed."""
+        root = Path(args.projectdir)
+        if not (root / tomlparse.GNB_TOML).is_file():
+            raise GnbError(
+                f"{root} has no {tomlparse.GNB_TOML}; pass -b DIR to name the project"
+            )
+        cache = Cache(tomlparse.load_project(root).cache_root())
+        global_cache = (Path.home() / ".gnb").resolve()
+        overlaps = (
+            cache.root == global_cache
+            or cache.root.is_relative_to(global_cache)
+            or global_cache.is_relative_to(cache.root)
+        )
+        if overlaps:
+            raise GnbError(
+                f"{root / tomlparse.GNB_TOML}: cache {cache.root} overlaps the global "
+                f"cache {global_cache}; `gnb package` acts on a project cache only. Name "
+                'one with cache = ".gnb" to keep the package cache beside the project'
+            )
+        return Cache.with_fallback(cache.root) if fallback else cache
 
 
 class PackageListCommand(_PackageAction):
@@ -33,7 +57,7 @@ class PackageListCommand(_PackageAction):
     pkgname_nargs = "?"
 
     def run(self, args: argparse.Namespace) -> None:
-        cache = self.cache(args)
+        cache = self.cache(args, fallback=False)
         names = [d.name for d in Cache.subdirectories(cache.packages_dir)]
         if args.pkgname:
             if args.pkgname not in names:
@@ -69,14 +93,21 @@ class PackageFetchCommand(_PackageAction):
             "--repos", action="append", default=[], metavar="DIR_OR_URL",
             help="recipe repository, repeatable and searched in order (required)",
         )
+        parser.add_argument(
+            "-p", "--profile", type=Path,
+            help="profile whose target picks a library package's platform "
+            "(default: this host)",
+        )
         add_download_args(parser)
 
     def run(self, args: argparse.Namespace) -> None:
         if not args.repos:
             raise GnbError("no recipe repositories given; pass --repos DIR_OR_URL")
         cache, settings = self.cache(args), read_download_settings(args)
+        target = tomlparse.load_profile(args.profile).target
         version, path = recipes.fetch_package(
-            args.pkgname, args.version, args.repos, Path.cwd(), cache, settings
+            args.pkgname, args.version, args.repos, Path(args.projectdir), cache, settings,
+            target,
         )
         log.result(f"{args.pkgname} {version} -> {path}")
 
@@ -97,7 +128,7 @@ class _PackageDelete(_PackageAction):
         raise NotImplementedError
 
     def run(self, args: argparse.Namespace) -> None:
-        root = self.root(self.cache(args), args.pkgname)
+        root = self.root(self.cache(args, fallback=False), args.pkgname)
         targets = Cache.delete_versions(root, args.pkgname, args.version, args.all, self.name)
         if args.verbose:
             for directory in targets:

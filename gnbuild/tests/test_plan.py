@@ -1,9 +1,10 @@
 import json
 import os
-
+from pathlib import Path
 import pytest
 
 from gnbuild import GnbError
+from gnbuild.package.cache import Cache
 from gnbuild.plan import Plan
 from gnbuild.plan.toolchain import Toolchain
 
@@ -40,17 +41,40 @@ def test_cli_overrides_reach_the_project_only(app, tmp_path):
     assert plan.packages["lib"].options == {}
 
 
+def test_a_platform_scoped_dependency_on_an_unrecognised_host_is_an_error(app, tmp_path, monkeypatch):
+    """Dropping it silently would build a package the recipe said is for other targets."""
+    from gnbuild.plan import target
+
+    write_recipe(app / "packages", "lib", {"1.0.0": ""})
+    write_project(app, '[deps.lib]\nplatform = "linux"\n')
+    monkeypatch.setattr(target, "host_key", lambda: None)
+    with pytest.raises(GnbError, match="not recognised"):
+        Plan.create(app, tmp_path / "out", cache=tmp_path / "cache")
+
+
+def test_an_unscoped_dependency_survives_an_unrecognised_host(app, tmp_path, monkeypatch):
+    from gnbuild.plan import target
+
+    monkeypatch.setattr(target, "host_key", lambda: None)
+    plan = Plan.create(app, tmp_path / "out", cache=tmp_path / "cache")
+    assert "lib" in plan.packages
+
+
 def test_override_values_are_validated(app, tmp_path):
     with pytest.raises(GnbError, match="list of scalars"):
         Plan.create(app, tmp_path / "out", configs={"cflags": "-g"})
 
 
-def test_default_cache_is_dot_gnb_of_the_working_directory(app, tmp_path, monkeypatch):
+def test_the_cache_is_the_global_one_unless_gnb_toml_names_a_directory(app, tmp_path, monkeypatch):
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     monkeypatch.chdir(elsewhere)
-    plan = Plan.create(app, tmp_path / "out")
-    assert plan.cache == str(elsewhere.resolve() / ".gnb")
+    assert Plan.create(app, tmp_path / "out").cache == str(Path.home() / ".gnb")  # not cwd's
+    path = app / "gnb.toml"
+    path.write_text(path.read_text().replace("name = ", 'cache = ".gnb"\nname = ', 1))
+    assert Plan.create(app, tmp_path / "out").cache == str(app.resolve() / ".gnb")  # the project's
+    path.write_text(path.read_text().replace('cache = ".gnb"', 'cache = "../shared-cache"'))
+    assert Plan.create(app, tmp_path / "out").cache == str(tmp_path / "shared-cache")  # a path
 
 
 def test_missing_project_directory_and_file_as_output(tmp_path):
@@ -311,6 +335,33 @@ class TestWriteAndLoad:
         with pytest.raises(GnbError, match="run `gnb config` first"):
             Plan.load(tmp_path)
 
+    def test_a_plan_of_another_gnb_shape_says_how_to_get_one(self, plan):
+        """A plan written before a field existed cannot be read: say so, and name the
+        command that writes this gnb's plan, instead of the bare field error."""
+        path = plan.write()
+        data = json.loads(path.read_text())
+        data["profile"]["toolchain"].pop("whole_archive")
+        path.write_text(json.dumps(data))
+        with pytest.raises(GnbError) as caught:
+            Plan.load(path.parent)
+        assert "invalid generated profile" in str(caught.value)
+        assert "run `gnb config`" in str(caught.value)
+
+    def test_a_plan_of_another_gnb_shape_is_upgraded_by_config(self, plan):
+        """`gnb config` on an output directory of an older gnb replaces its plan: which
+        project the directory belongs to is all that decides, and that pair is in every
+        shape of the file."""
+        path = plan.write()
+        data = json.loads(path.read_text())
+        data["schema"] = 2
+        data["profile"]["toolchain"].pop("whole_archive")
+        path.write_text(json.dumps(data))
+        with pytest.raises(GnbError):
+            Plan.load(path.parent)  # building from it says to run `gnb config`
+        plan.write()
+        assert "schema" not in json.loads(path.read_text())
+        assert Plan.load(path.parent).order == plan.order
+
     def test_corrupt_file_is_never_overwritten(self, plan):
         path = plan.write()
         path.write_text("{not json")
@@ -342,9 +393,6 @@ def mutated(plan, change):
 @pytest.mark.parametrize(
     "change",
     [
-        lambda d: d.update(schema=2),
-        lambda d: d.update(schema=True),  # True == 1 in Python
-        lambda d: d.pop("schema"),
         lambda d: d.update(cache=3),
         lambda d: d["profile"].pop("launcher"),
         lambda d: d["profile"].pop("toolchain"),
@@ -386,3 +434,35 @@ def test_from_json_rejects_non_objects(plan):
     for data in ([], "x", None, 3):
         with pytest.raises(GnbError):
             Plan.from_json(data, plan.path)
+
+
+@pytest.mark.parametrize(
+    "written, moved",
+    [
+        ("{root}", "{source}"),
+        ("{root}/inc", "{source}/inc"),
+        ("-I{root}/inc", "-I{source}/inc"),
+        ("-DROOT={root}", "-DROOT={source}"),
+        # a sibling of the source directory is a different directory and stays
+        ("{root}-extra/inc", "{root}-extra/inc"),
+        ("/elsewhere{root}/inc", "/elsewhere{root}/inc"),
+    ],
+)
+def test_moving_a_source_rewrites_paths_by_component_not_by_prefix(written, moved):
+    """A found-in-the-fallback move rewrites what names the planned source directory, and
+    nothing that merely starts with the same characters."""
+    from gnbuild.plan.nodes import PackageNode
+
+    root, source = "/cache/packages/lib/1.0.0", "/home/u/.gnb/packages/lib/1.0.0"
+    node = PackageNode(
+        recipe="", kind="source", version="1.0.0", url="", hash="", root=root,
+        builddir="/out", entry=f"{root}/BUILD.gn", exports={},
+        configs={"include_dirs": [written.format(root=root)]},
+        options={"CONF": written.format(root=root)},
+        deps=[], scripts=[], license="",
+    )
+    node.move_source(Path(source))
+    expected = moved.format(root=root, source=source)
+    assert node.configs["include_dirs"] == [expected]
+    assert node.options["CONF"] == expected
+    assert node.entry == f"{source}/BUILD.gn"

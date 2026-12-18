@@ -1,8 +1,24 @@
+# Virtual environments
 /.venv/
+
+# Packaging artifacts
 /build/
 /dist/
 *.egg-info/
+
+# Python runtime artifacts
 __pycache__/
+*.pyc
+*.pyo
 .pytest_cache/
 .coverage
-.codegraph/
+
+# gnb package cache
+/.gnb/
+
+# Agent files
+/AGENTS.md
+
+# Crash dumps
+/core
+core.[0-9]*

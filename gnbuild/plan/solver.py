@@ -63,6 +63,22 @@ def _merge_configs(profile, recipe, requests, overlay):
     return merged
 
 
+def _declared_type_matches(declared, value) -> bool:
+    """Whether one requested value has the type of its declared recipe default."""
+    if isinstance(declared, bool):
+        return isinstance(value, bool)
+    if isinstance(declared, list):
+        if not isinstance(value, list):
+            return False
+        if declared:
+            return all(
+                any(_declared_type_matches(template, item) for template in declared)
+                for item in value
+            )
+        return all(isinstance(item, (str, bool, int)) for item in value)
+    return type(declared) is type(value)
+
+
 def _merge_options(name, consumers, overlay, declared, strict=False):
     """A package's options: every consumer's request agreed on one value per key.
 
@@ -96,19 +112,15 @@ def _merge_options(name, consumers, overlay, declared, strict=False):
             default = asked[0][0]  # undeclared: no type to check against, first wins ties
         for value, origin in asked[1:]:
             _check_option(name, key, value, asked[0][0], origin, asked[0][1])
-        if key in (declared or {}) and isinstance(declared[key], (bool, int, str)):
-            # a request must match the declared type (bool is an int in Python:
-            # True would equal 1)
-            first_value = asked[0][0]
-            if isinstance(declared[key], bool) != isinstance(first_value, bool) or (
-                not isinstance(first_value, bool)
-                and type(declared[key]) is not type(first_value)
-            ):
-                raise GnbError(
-                    f"package {name!r}: option {key!r}: {first_value!r} (from "
-                    f"{asked[0][1]}) does not match its recipe's declared type "
-                    f"{type(declared[key]).__name__}"
-                )
+        if key in (declared or {}):
+            declared_value = declared[key]
+            for value, origin in asked:
+                if not _declared_type_matches(declared_value, value):
+                    raise GnbError(
+                        f"package {name!r}: option {key!r}: {value!r} (from {origin}) "
+                        f"does not match its recipe's declared type "
+                        f"{type(declared_value).__name__}"
+                    )
         value = _option_value(name, key, asked, default)
         merged[key] = value
     for key, value in final.items():
@@ -118,10 +130,10 @@ def _merge_options(name, consumers, overlay, declared, strict=False):
 
 def _check_option(name, key, value, first, origin, first_origin):
     """Refuse one key asked for two values that cannot coexist: booleans (a feature,
-    maximized by `or`) and lists (a union) always can."""
+    maximized by `or`) and two lists (a union) always can."""
     if isinstance(value, bool) and isinstance(first, bool):
         return
-    if isinstance(value, list) or isinstance(first, list):
+    if isinstance(value, list) and isinstance(first, list):
         return  # lists merge as a union
     same_kind = type(value) is type(first)  # bool is an int in Python: True would equal 1
     if not same_kind or value != first:
@@ -183,7 +195,7 @@ class Solver:
         self._children_cache: dict[str, tuple] = {}
         # the project node's configs/options: the profile's and gnb.toml's with the
         # overrides on top, expanded the way ProjectNode.from_inputs does
-        values = {"project_dir": str(self.root), "srcdir": str(self.root),
+        values = {"project_dir": utils.posix(self.root), "srcdir": utils.posix(self.root),
                   "version": project.version}
         self.project_configs = utils.expand_variables(
             {**profile.configs, **project.configs, **(config_overrides or {})}, values
@@ -221,10 +233,11 @@ class Solver:
             )
         # what the project's [versions.default] says, with the same defaults a
         # package gets: the entry names the build file, the url a local source dir
-        entry = utils.expand_variables(self.project.entry, {"srcdir": str(self.root)}) or "BUILD.gn"
+        values = {"srcdir": utils.posix(self.root)}
+        entry = utils.expand_variables(self.project.entry, values) or "BUILD.gn"
         entry_path = Path(entry)
         source_root = sources.local_dir(
-            utils.expand_variables(self.project.url, {"srcdir": str(self.root)}) or ".",
+            utils.expand_variables(self.project.url, values) or ".",
             self.root, self.root, name,
         )
         return PackageNode(
@@ -239,7 +252,7 @@ class Solver:
             exports={},
             configs=deepcopy(self.project_configs),
             options=deepcopy(self.project_options),
-            deps=sorted(self.project.deps),
+            deps=sorted(name for name, dep in self.project.deps.items() if dep.applies_to(self.profile.target.key())),
             scripts=[],
             license=self.project.license,
         )
@@ -260,9 +273,11 @@ class Solver:
     def _roots(self) -> list[tuple[str, Dependency, str]]:
         """What the build asks for: the project's dependencies, and the package whose
         toolchain the profile uses."""
+        wanted = self.profile.target.key()
         roots = [
             (name, dep, f"project {self.root / tomlparse.GNB_TOML} [versions.default.deps.{name}]")
             for name, dep in sorted(self.project.deps.items())
+            if dep.applies_to(wanted)
         ]
         if self.profile.toolchain_package:
             name = self.profile.toolchain_package
@@ -298,6 +313,7 @@ class Solver:
             children = {
                 child: (child, request, f"{prefix}{child}]", name)
                 for child, request in sorted((selected.deps or {}).items())
+                if request.applies_to(self.profile.target.key())
             }
             cached = self._children_cache[name] = (selected, children)
         return cached[1]
@@ -324,9 +340,15 @@ class Solver:
         recipe = self._locate_recipe(name, entries).recipe
         try:
             rules = [semver.parse_constraint(spec) for spec, _ in wanted]
-            keys = sorted((key for key in recipe.versions if key != "default"), reverse=True)
-            matching = [key for key in keys if all(semver.satisfies(rule, key) for rule in rules)]
-            matching.sort(key=semver.SortKey, reverse=True)
+            matching = sorted(
+                (
+                    key
+                    for key in recipe.versions
+                    if key != "default" and all(semver.satisfies(rule, key) for rule in rules)
+                ),
+                key=semver.SortKey,
+                reverse=True,
+            )
         except ValueError as error:
             raise GnbError(
                 f"package {name!r}: {error}; wanted {_describe_constraints(wanted)}"
@@ -477,8 +499,8 @@ class Solver:
             strict=self.profile.strict_options,
         )
         values = {
-            "project_dir": str(self.root), "pkgdir": str(directory),
-            "srcdir": str(self.cache.package_dir(name, selected.version)),
+            "project_dir": utils.posix(self.root), "pkgdir": utils.posix(directory),
+            "srcdir": utils.posix(self.cache.package_dir(name, selected.version)),
             "version": selected.version,
         }
         url = utils.expand_variables(selected.url, values)

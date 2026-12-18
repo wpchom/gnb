@@ -7,10 +7,14 @@ and sha256-checked. Cache-managed sources carry a `.gnb` marker (url, hash,
 version); an entry is reused only when its url and hash match.
 """
 
+import hashlib
 import os
-import shutil
 import tempfile
+import time
 import tomllib
+import urllib.request
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -25,7 +29,11 @@ MARKER_FILE = ".gnb"
 def kind_of(url: str) -> str:
     """"path", "git" or "archive", by the shape of the url alone."""
     parsed = urlsplit(url)
-    if parsed.scheme == "file" or (not parsed.scheme and ":" not in url.split("/")[0]):
+    if (
+        parsed.scheme == "file"
+        or os.path.isabs(url)
+        or (not parsed.scheme and ":" not in url.split("/")[0])
+    ):
         return "path"
     if (
         parsed.scheme in ("git", "ssh")
@@ -44,7 +52,7 @@ def local_dir(url: str, base: Path, planned: Path, name: str) -> Path:
     if parsed.scheme == "file":
         if parsed.netloc not in ("", "localhost"):
             raise GnbError(f"package {name!r}: nonlocal file source {url!r}")
-        source = Path(unquote(parsed.path))
+        source = Path(urllib.request.url2pathname(parsed.path))
     else:
         source = Path(url)
     if not source.is_absolute():
@@ -74,6 +82,48 @@ def _complete(target: Path, fields: dict, where: str) -> bool:
     return True
 
 
+@contextmanager
+def _entry_lock(root: Path, *, entry: Path) -> Iterator[None]:
+    """Hold the lock of one cache entry, waiting for another process publishing the same
+    one: two `gnb config` runs may fetch a package at the same time, and only one may write
+    its download file and entry. Locks live under `<cache>/.locks`, never inside a package
+    directory: an entry is published by renaming a whole directory into place."""
+    path = root / ".locks" / hashlib.sha256(str(entry).encode()).hexdigest()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(path, "a+b")
+    except OSError:  # an unwritable cache reports that when it fetches, not here
+        yield
+        return
+    with handle:
+        if os.name == "nt":
+            import msvcrt
+
+            if handle.seek(0, os.SEEK_END) == 0:
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+            while True:  # LK_LOCK gives up after 10 s; wait like flock does
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.2)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 def fetch(
     name: str,
     version: str,
@@ -89,12 +139,6 @@ def fetch(
     sha256 of an archive, or the tag/commit of a Git source.
     """
     where = f"{name} {version}"
-    target = cache.package_dir(name, version)
-    local = local_dir(url, base, target, name)
-    if local != target:
-        return local
-    if version in ("", ".", "..") or "\0" in version:
-        raise GnbError(f"{where}: invalid cache-managed version {version!r}")
     kind = kind_of(url)
     if kind == "git" and not digest:
         raise GnbError(f"{where}: git rev must be a non-empty tag or full commit ID")
@@ -102,26 +146,42 @@ def fetch(
         raise GnbError(f"{where}: sha256 must be 64 hexadecimal digits, got {digest!r}")
     digest = digest.lower() if kind == "archive" else digest
     fields = {"url": url, "hash": digest, "version": version}
-    if _complete(target, fields, where):
+    # the primary cache's entry when it holds the source, else the fallback's (used in
+    # place, never written to); a new entry always lands in the primary
+    target = cache.package_dir(name, version)
+    local = local_dir(url, base, target, name)
+    if local != target:
+        return local
+    if version in ("", ".", "..") or "\0" in version:
+        raise GnbError(f"{where}: invalid cache-managed version {version!r}")
+    if not _complete(target, fields, where):
+        if cache.fallback is not None and _complete(
+            cache.fallback.package_dir(name, version), fields, where
+        ):
+            return cache.fallback.package_dir(name, version)
+        if os.path.lexists(target):
+            log.warn(f"{where}: incomplete cache entry {target}, fetching it again")
+        cache.ensure()
+        try:
+            with _entry_lock(cache.root, entry=target), log.progress(
+                f"fetching {where} ({kind})"
+            ):
+                # another process may have published this entry while we waited
+                if not _complete(target, fields, where):
+                    _install(kind, name, version, url, digest, fields, cache, target, settings)
+        except (GnbError, OSError, KeyboardInterrupt) as e:
+            # leave no empty package/download directories behind a failed or interrupted fetch
+            downloads = cache.download_root(name)
+            for directory in (target.parent, downloads / target.name, downloads):
+                try:
+                    directory.rmdir()
+                except OSError:
+                    pass
+            if isinstance(e, OSError):
+                raise GnbError(f"{where}: cannot fetch into {target}: {e}") from e
+            raise
+    else:
         log.info(f"cached {where}")
-        return target
-    if os.path.lexists(target):
-        log.warn(f"{where}: incomplete cache entry {target}, fetching it again")
-    cache.ensure()
-    try:
-        with log.progress(f"fetching {where} ({kind})"):
-            _install(kind, name, version, url, digest, fields, cache, target, settings)
-    except (GnbError, OSError, KeyboardInterrupt) as e:
-        # leave no empty package/download directories behind a failed or interrupted fetch
-        downloads = cache.download_root(name)
-        for directory in (target.parent, downloads / target.name, downloads):
-            try:
-                directory.rmdir()
-            except OSError:
-                pass
-        if isinstance(e, OSError):
-            raise GnbError(f"{where}: cannot fetch into {target}: {e}") from e
-        raise
     return target
 
 
@@ -131,7 +191,7 @@ def _install(kind, name, version, url, digest, fields, cache, target, settings) 
         if target.is_symlink() or not target.is_dir():
             target.unlink()
         else:
-            shutil.rmtree(target)
+            utils.remove_tree(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f"{target.name}.tmp-", dir=target.parent) as tmp:
         source = Path(tmp) / "source"
@@ -145,6 +205,7 @@ def _install(kind, name, version, url, digest, fields, cache, target, settings) 
             # another process may have published the same entry meanwhile
             if not _complete(target, fields, where):
                 raise GnbError(f"{where}: cannot publish package {target}: {e}") from e
+            utils.remove_tree(source)
 
 
 def _populate(kind, name, version, url, digest, dest, cache, settings) -> None:

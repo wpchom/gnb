@@ -110,6 +110,7 @@ class Aria2Downloader(FileDownloader):
     ) -> list[str]:
         cmd = [
             self.executable, "-c", "--max-tries=1", "--connect-timeout=15",
+            # aria2c itself refuses -x outside 1-16, so more `jobs` only adds segments
             "--lowest-speed-limit=1K", f"-x{min(settings.jobs, 16)}", f"-s{settings.jobs}",
             "--allow-overwrite=true",
             "--auto-file-renaming=false", "--file-allocation=none", f"--user-agent={USER_AGENT}",
@@ -246,7 +247,7 @@ class GitDownloader(Downloader):
             raise GnbError(f"{where}: invalid Git commit ID {identity!r}")
         if rev and GIT_COMMIT_RE.fullmatch(rev) and identity != rev:
             raise GnbError(f"{where}: checked out {identity}, expected {rev}")
-        shutil.rmtree(dest / ".git")
+        utils.remove_tree(dest / ".git")
         for metadata in dest.rglob(".git"):
             metadata.unlink()
         return identity

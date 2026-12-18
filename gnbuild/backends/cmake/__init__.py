@@ -3,20 +3,18 @@
 CMake evaluates the usage requirements itself: `gnb_cps.cmake` is injected into the
 configure and writes them as the package's `.cps` document, which `_introspect_targets`
 reads back. That is what keeps PRIVATE properties private and makes the interface follow the
-back. That is what keeps PRIVATE properties private and makes the interface follow the
 package's options.
 """
 
 import os
 from pathlib import Path
 
-from ... import GnbError, backends, utils
+from ... import GnbError, backends, resources, utils
 from ...plan.nodes import PackageNode
 from .. import cps
 from ..external import ExternalBackend
 from ..interface import Interface
 
-CPS_MODULE = Path(__file__).resolve().parent / "gnb_cps.cmake"
 NO_SYSROOT_DIR = "gnb-no-sysroot"  # an empty directory standing in for a missing sysroot
 
 
@@ -77,25 +75,24 @@ class CMakeBackend(ExternalBackend):
             return ("", "")
         return (target.os_info.cmake, target.cpu_info.cmake)
 
-    def flags(
-        self, node: PackageNode, language_key: str, configs: dict | None = None
-    ) -> str:
-        return " ".join(self.compile_flags(node, language_key, configs))
+    def flags(self, node: PackageNode, language_key: str) -> str:
+        return " ".join(self.compile_flags(node, language_key))
 
-    def _run_configure(
-        self, name: str, node: PackageNode, dropped: list[str], configs: dict | None = None
-    ) -> None:
+    def _run_configure(self, name: str, node: PackageNode, dropped: list[str]) -> None:
         source = Path(node.entry).parent
         toolchain, launcher = self.toolchain, self.launcher
         command = [
             backends.require_tool("cmake"), "-G", "Ninja", "-S", str(source), "-B", node.builddir,
-            f"-DCMAKE_PROJECT_INCLUDE={CPS_MODULE}",
+            f"-DCMAKE_PROJECT_INCLUDE={resources.cmake_module()}",
             # what the injection writes and where; the CPS directory is the one
             # `find_package` searches (`<prefix>/<name>/cps/`) and `cps.read_cps` reads
             f"-DGNB_CPS_DIR={self.package_dir(name) / cps.CPS_SUBDIR}",
             f"-DGNB_PACKAGE_NAME={name}",
             f"-DGNB_PACKAGE_VERSION={node.version}",
             f"-DGNB_EXPORT_LIBS={cmake_value(self.declared_libs(node))}",
+            # `packages/` is the prefix the packages' `.cps` files live under (`<name>/cps/`),
+            # so `find_package(<dependency>)` finds them
+            f"-DCMAKE_PREFIX_PATH={self.package_dir(name).parent}",
         ]
         # an option dropped from the plan keeps its old value in the CMake cache unless unset
         command += [f"-U{key}" for key in dropped]
@@ -122,10 +119,8 @@ class CMakeBackend(ExternalBackend):
                 for lang in ("C", "CXX", "ASM"):
                     command.append(f"-DCMAKE_{lang}_COMPILER_TARGET={target.triple}")
         for lang, key in (("C", "cflags_c"), ("CXX", "cflags_cc"), ("ASM", "asmflags")):
-            command.append(f"-DCMAKE_{lang}_FLAGS={self.flags(node, key, configs)}")
-        ldflags = " ".join(
-            (configs if configs is not None else node.configs).get("ldflags", [])
-        )
+            command.append(f"-DCMAKE_{lang}_FLAGS={self.flags(node, key)}")
+        ldflags = " ".join(node.configs.get("ldflags", []))
         for kind in ("EXE", "SHARED", "MODULE"):
             command.append(f"-DCMAKE_{kind}_LINKER_FLAGS={ldflags}")
         command += [f"-D{key}={cmake_value(value)}" for key, value in node.options.items()]

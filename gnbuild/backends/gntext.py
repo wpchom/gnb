@@ -8,7 +8,12 @@ _IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
 
 def string(text: str) -> str:
-    """A GN string literal: backslash, double quote and `$` are escaped."""
+    """A GN string literal: backslash, double quote and `$` are escaped.
+
+    GN string literals cannot contain a raw newline or control character; refusing
+    them here keeps the generated file parseable and names the offending value."""
+    if any(ord(char) < 0x20 and char != "\t" for char in text):
+        raise GnbError(f"cannot render {text!r} as a GN string: control character")
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$") + '"'
 
 
@@ -18,10 +23,14 @@ def under(variable: str, relative: str) -> str:
 
 
 def literal(value) -> str:
-    """A GN literal for a bool, number, string or list of those."""
+    """A GN literal for a bool, integer, string or list of those."""
     if isinstance(value, bool):
         return "true" if value else "false"
-    if isinstance(value, (int, float)):
+    if isinstance(value, float):
+        raise GnbError(f"cannot render {value!r} as a GN value: GN has no float literal")
+    if isinstance(value, int):
+        if not -(2**63) <= value < 2**63:
+            raise GnbError(f"cannot render {value!r} as a GN value: integer is out of range")
         return str(value)
     if isinstance(value, str):
         return string(value)

@@ -139,11 +139,15 @@ UNSAFE = [
     ("../f", "file", "x"),
     ("a/../../f", "file", "x"),
     ("/abs", "file", "x"),
+    ("a\\b", "file", "x"),
+    ("C:/x", "file", "x"),
 ]
 
 
 @MAKERS
-@pytest.mark.parametrize("member", UNSAFE, ids=["parent", "nested-parent", "absolute"])
+@pytest.mark.parametrize(
+    "member", UNSAFE, ids=["parent", "nested-parent", "absolute", "backslash", "drive"]
+)
 def test_unsafe_member_paths_are_refused_before_anything_is_written(tmp_path, make, member):
     archive = make(
         tmp_path / ("a.tar" if make is make_tar else "a.zip"), [("ok", "file", "1"), member]
@@ -216,6 +220,32 @@ def test_duplicate_members_are_refused(tmp_path, make):
     ])
     with pytest.raises(GnbError, match="duplicate archive member"):
         archives.extract(archive, tmp_path / "out")
+
+
+def test_a_safe_internal_symlink_falls_back_to_a_copy_when_the_os_refuses_it(tmp_path, monkeypatch):
+    archive = make_tar(tmp_path / "a.tar", [
+        ("t/", "dir"), ("t/f", "file", "1"), ("t/l", "sym", "f"),
+    ])
+
+    def no_symlink(*args, **kwargs):
+        raise OSError("symlink privilege not held")
+
+    monkeypatch.setattr(os, "symlink", no_symlink)
+    archives.extract(archive, tmp_path / "out")
+    assert (tmp_path / "out" / "l").read_text() == "1"
+
+
+def test_a_safe_internal_hard_link_falls_back_to_a_copy_when_the_os_refuses_it(
+    tmp_path, monkeypatch
+):
+    archive = make_tar(tmp_path / "a.tar", [("t/f", "file", "1"), ("t/h", "hard", "t/f")])
+
+    def no_link(*args, **kwargs):
+        raise OSError("hard links not supported")
+
+    monkeypatch.setattr(os, "link", no_link)
+    archives.extract(archive, tmp_path / "out")
+    assert (tmp_path / "out" / "h").read_text() == "1"
 
 
 def test_member_below_a_file_is_refused(tmp_path):

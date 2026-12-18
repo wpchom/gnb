@@ -5,7 +5,7 @@
 # resolved: prefix, cc, cxx, ar and sysroot (see gnbuild/toolchains/*.toml). What it does with
 # them, and how it names what it builds, is the style's own business.
 
-# `ld64` has no --whole-archive/--pop-state pair: every archive gets -force_load.
+# `ld64` has no --whole-archive/--no-whole-archive pair: every archive gets -force_load.
 gnb_style_whole = {
   begin = []
   each = [ "-Wl,-force_load" ]
@@ -65,7 +65,13 @@ template("gnb_toolchain") {
     }
 
     tool("alink") {
-      command = "${_ar} {{arflags}} -rcsD {{output}} {{inputs}}"
+      # ar replaces same-named members and appends new ones; it never drops a member
+      # whose source left the target, so the archive is recreated instead of updated.
+      if (host_os == "win") {
+        command = "cmd /c del /f /q \"{{output}}\" 2>nul & ${_ar} {{arflags}} -rcsD {{output}} {{inputs}}"
+      } else {
+        command = "rm -f {{output}} && ${_ar} {{arflags}} -rcsD {{output}} {{inputs}}"
+      }
       outputs = [ "{{output_dir}}/{{target_output_name}}{{output_extension}}" ]
       default_output_dir = "{{target_out_dir}}"
       default_output_extension = ".a"

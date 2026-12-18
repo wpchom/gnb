@@ -1,4 +1,6 @@
 import hashlib
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -8,7 +10,7 @@ from gnbuild import GnbError
 from gnbuild.package import sources
 from gnbuild.package.cache import Cache
 
-from .conftest import needs_git, tarball
+from .conftest import needs_git, tarball, write_files
 
 
 @pytest.fixture
@@ -119,7 +121,7 @@ class TestArchive:
         for sha, url in (("0" * 64, "/x.tar.gz"), ("0" * 64, "/missing.tar.gz")):
             with pytest.raises(GnbError):
                 sources.fetch("lib", "1.0.0", server.url + url, sha, cache, tmp_path)
-        assert list(cache.root.glob("*/*")) == []  # no <name> or <version> directories
+        assert not list(cache.root.glob("packages/*/*"))  # no <name> or <version> directories
 
     def test_an_interrupted_fetch_leaves_no_empty_directories(
         self, lib, cache, tmp_path, monkeypatch
@@ -132,7 +134,7 @@ class TestArchive:
         monkeypatch.setattr(sources, "_populate", interrupt)
         with pytest.raises(KeyboardInterrupt):
             sources.fetch("lib", "1.0.0", url, sha, cache, tmp_path)
-        assert list(cache.root.glob("*/*")) == []
+        assert not list(cache.root.glob("packages/*/*"))
 
     def test_a_source_that_ships_the_reserved_marker_is_refused(self, server, cache, tmp_path):
         data = tarball({sources.MARKER_FILE: "mine"})
@@ -226,10 +228,10 @@ class TestCache:
         with pytest.raises(GnbError, match="invalid package name"):
             cache.download_root(name)
 
-    def test_default_root(self, tmp_path, monkeypatch):
-        monkeypatch.chdir(tmp_path)
-        assert Cache.default_root() == tmp_path.resolve() / ".gnb"
-        assert Cache.default_root(True) == Path.home() / ".gnb"
+    def test_the_global_cache_is_the_fallback_of_any_other(self, tmp_path):
+        project = tmp_path / "project" / ".gnb"
+        assert Cache.with_fallback(project).fallback.root == (Path.home() / ".gnb").resolve()
+        assert Cache.with_fallback(Path.home() / ".gnb").fallback is None  # the global one has none
 
     def test_repo_dir_is_keyed_by_the_url(self, cache):
         assert cache.repo_dir("http://a") != cache.repo_dir("http://b")
@@ -248,6 +250,54 @@ def test_a_damaged_cache_entry_is_reported_before_it_is_fetched_again(lib, cache
     assert "fetching lib 1.0.0 (archive) ✓" in err
 
 
+def test_a_source_in_the_other_cache_is_used_and_not_downloaded_again(
+    lib, server, cache, tmp_path
+):
+    url, sha = lib
+    placed = tmp_path / "other" / "packages" / "lib" / "1.0.0"
+    write_files(placed, {"src.c": "int x;"})
+    (placed / sources.MARKER_FILE).write_text(
+        sources._marker_text({"url": url, "hash": sha, "version": "1.0.0"})
+    )
+    cache.fallback = Cache(tmp_path / "other")
+    path = sources.fetch("lib", "1.0.0", url, sha, cache, tmp_path)
+    assert path == placed
+    assert server.requests == [] and not cache.package_dir("lib", "1.0.0").exists()
+
+
+def test_an_archive_in_the_other_cache_is_extracted_not_downloaded_again(
+    lib, server, cache, tmp_path
+):
+    url, sha = lib
+    archive = tmp_path / "other" / "downloads" / "lib" / "1.0.0" / f"{sha}.tar.gz"
+    write_files(archive.parent, {archive.name: "placeholder"})
+    archive.write_bytes(server.files["/lib-1.0.0.tar.gz"])
+    cache.fallback = Cache(tmp_path / "other")
+    path = sources.fetch("lib", "1.0.0", url, sha, cache, tmp_path)
+    assert path == cache.package_dir("lib", "1.0.0") and (path / "src.c").is_file()
+    assert server.requests == []
+
+
 def test_a_first_fetch_is_not_a_warning(lib, cache, tmp_path, capsys):
     sources.fetch("lib", "1.0.0", *lib, cache, tmp_path)
     assert "warning" not in capsys.readouterr().err
+
+
+def test_two_processes_fetching_the_same_entry_at_once_both_succeed(lib, tmp_path):
+    """A shared cache: a second process waits for the entry's lock and then finds it
+    published, instead of racing the first one's download file."""
+    url, sha = lib
+    script = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        f"sys.path.insert(0, {str(Path(sources.__file__).resolve().parents[2])!r})\n"
+        "from gnbuild.package import sources\n"
+        "from gnbuild.package.cache import Cache\n"
+        f"sources.fetch('lib', '1.0.0', {url!r}, {sha!r}, Cache(Path({str(tmp_path / 'cache')!r})), Path({str(tmp_path)!r}))\n"
+    )
+    processes = [
+        subprocess.Popen([sys.executable, "-B", "-c", script]) for _ in range(3)
+    ]
+    assert [process.wait() for process in processes] == [0, 0, 0]
+    entry = tmp_path / "cache" / "packages" / "lib" / "1.0.0"
+    assert sources.read_marker(entry)["hash"] == sha

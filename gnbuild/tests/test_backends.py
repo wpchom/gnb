@@ -9,9 +9,9 @@ from pathlib import Path
 import pytest
 
 import gnbuild
-from gnbuild import GnbError, utils
+from gnbuild import GnbError, resources as gnb_resources, utils
+from gnbuild.backends import cps
 from gnbuild.backends.meson import meson_list, meson_string
-from gnbuild.backends.toolchain import STYLES_DIR
 from gnbuild.backends.project import OutputDir
 from gnbuild.plan import Plan
 
@@ -55,6 +55,41 @@ def build(capsys, out):
     code, _, err = gnb(capsys, "build", out)
     assert code == 0, err
     return err
+
+
+def link_of(work):
+    """The link line gnb generated for `app` in `work/out`."""
+    return (work / "out" / "obj" / "app.ninja").read_text()
+
+
+def test_pkg_config_escapes_paths_with_spaces_and_punctuation(tmp_path):
+    """pkg-config splits on whitespace before backslash unescaping; a path with a space or
+    a flag with a quote must stay one token."""
+    pc = cps.write_pkg_config(
+        cps.Interface(
+            {"a": cps.TargetInterface(
+                "a", artifact=str(tmp_path / "lib dir" / "liba.a"),
+                include_dirs=[str(tmp_path / "inc #dir")],
+                defines=['Q="x y"'], cflags=["-DZ=$v"],
+                lib_dirs=[str(tmp_path / "lib dir")],
+                ldflags=["-Wl,-rpath,/a b"],
+            )},
+            ["a"],
+        ),
+        tmp_path, "pkg", "1.0", [],
+    )
+    env = {**os.environ, "PKG_CONFIG_PATH": str(pc.parent)}
+    result = subprocess.run(
+        ["pkg-config", "--cflags", "--libs", "pkg"],
+        env=env, capture_output=True, text=True,
+    )
+    if result.returncode:
+        pytest.skip("pkg-config not installed")
+    import shlex
+    tokens = shlex.split(result.stdout)
+    assert "-I" + str(tmp_path / "inc #dir") in tokens
+    assert "-DQ=\"x y\"" in tokens
+    assert str(tmp_path / "lib dir" / "liba.a") in tokens
 
 
 @needs_cmake
@@ -388,6 +423,35 @@ class TestMeson:
         build(capsys, work / "out")
         assert program(work / "out") == "changed"
 
+    def test_editing_the_build_file_refreshes_the_interface_on_build(self, capsys, work):
+        files = {
+            "meson.build": """project('mesh', 'c')
+pub = declare_dependency(include_directories: include_directories('include'),
+  compile_args: ['-DMESH_PUB=1', '-DEXTRA=1'])
+mesh = static_library('mesh', 'mesh.c', dependencies: [pub])
+""",
+            "include/mesh.h": "const char *mesh_greeting(void);\n",
+            "mesh.c": '#include "mesh.h"\nconst char *mesh_greeting(void) { return "hi"; }\n',
+        }
+        main = (
+            '#include <stdio.h>\n#include "mesh.h"\n'
+            'int main(void) { printf("%s %d\\n", mesh_greeting(), EXTRA); return 0; }\n'
+        )
+        project = write_native_project(
+            work / "app",
+            {"mesh": {"files": files, "entry": "meson.build",
+                      "exports": 'libs = ["mesh"]'}},
+            main,
+        )
+        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        build(capsys, work / "out")
+        assert program(work / "out") == "hi 1"
+        build_file = work / "app" / "third_party" / "mesh" / "meson.build"
+        build_file.write_text(build_file.read_text().replace("'-DEXTRA=1'", "'-DEXTRA=9'"))
+        build(capsys, work / "out")
+        assert program(work / "out") == "hi 9"
+        assert '"EXTRA"' in (work / "out" / "packages" / "mesh" / "cps" / "mesh.cps").read_text()
+
     def test_clean_and_rebuild(self, capsys, work):
         gnb(capsys, "config", "out", "-b", self.meson_project(work))
         build(capsys, work / "out")
@@ -464,6 +528,76 @@ mesh = static_library('mesh', 'mesh.cpp', include_directories: include_directori
         assert gnb(capsys, "config", "out", "-b", project)[0] == 0
         registered = (work / "out" / "packages" / "mesh" / "BUILD.gn").read_text()
         assert "-Wl,-z,defs" in registered
+    def test_a_meson_package_depends_on_a_gn_package_through_pkg_config(self, capsys, work):
+        """A dependency's requirements reach a meson package only through `dependency()`
+        (the `.pc` of every package, a GN one too), never its command line: without the
+        `dependency()` call the package does not compile."""
+        mesh = MESON_MESH["meson.build"].replace(
+            "mesh = static_library(", "star_dep = dependency('star')\nmesh = static_library("
+        ).replace("c_args: [", "dependencies: [star_dep], c_args: [")
+        files = {
+            **MESON_MESH, "meson.build": mesh,
+            "include/star.h": "int star_level(void);\n",
+            "mesh.c": '#include "mesh.h"\n#include "star.h"\n'
+                      "const char *mesh_greeting(void) { return GREETING + star_level() - 1; }\n",
+        }
+        project = write_native_project(
+            work / "app",
+            {"star": {"files": GN_STAR, "exports": 'libs = ["star"]'},
+             "mesh": {"files": files, "entry": "meson.build", "exports": MESH_EXPORTS}},
+            MESH_MAIN, '[versions.default.deps.mesh]\noptions = { greeting = "hello" }\n',
+        )
+        recipe = work / "app" / "packages" / "m" / "mesh" / "gnb.toml"
+        recipe.write_text(recipe.read_text() + '[versions."1.0.0".deps.star]\n')
+        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        assert (work / "out" / "packages" / "star" / "pkgconfig" / "star.pc").is_file()
+        build(capsys, work / "out")
+        assert program(work / "out") == "hello"  # star_level() is 1, so the offset is 0
+    def test_a_meson_command_line_carries_nothing_of_the_packages_dependencies(
+        self, capsys, work
+    ):
+        """What a dependency asks of its consumers reaches a package through its build
+        system (`dependency()`), so the configure command line carries the package's own
+        flags alone: a dependency's would otherwise arrive twice."""
+        project = write_native_project(
+            work / "app",
+            {"star": {"files": GN_STAR, "exports": 'libs = ["star"]'},
+             "mesh": {"files": MESON_MESH, "entry": "meson.build", "exports": MESH_EXPORTS}},
+            MESH_MAIN, "[versions.default.deps.mesh]\n",
+        )
+        recipe = work / "app" / "packages" / "m" / "mesh" / "gnb.toml"
+        recipe.write_text(recipe.read_text() + '[versions."1.0.0".deps.star]\n')
+        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        options = json.loads((work / "out" / "packages" / "mesh" / "build" / "meson-info"
+                              / "intro-buildoptions.json").read_text())
+        assert not [o for o in options if "STAR_LEVEL" in str(o["value"])]
+    @needs_cmake
+    def test_a_meson_package_finds_its_gnb_dependency_through_pkg_config(self, capsys, work):
+        """Meson finds a dependency through the `.pc` gnb writes for every package: the
+        dependency's own requirements reach the configure, and the interface the library
+        declares is collected even beside a dependency object gnb does not read."""
+        files = {
+            "meson.build": """project('mesh', 'c')
+zcalc = dependency('calc')
+mesh_pub = declare_dependency(include_directories: include_directories('include'))
+mesh = static_library('mesh', 'mesh.c', dependencies: [zcalc, mesh_pub])
+""",
+            "include/mesh.h": "int mesh_value(void);\n",
+            "mesh.c": '#include "mesh.h"\n#include "base.h"\nint mesh_value(void) { return base_value(); }\n',
+        }
+        main = '#include <stdio.h>\n#include "mesh.h"\nint main(void) { printf("%d\\n", mesh_value()); return 0; }\n'
+        project = write_native_project(
+            work / "app",
+            {"calc": {"files": CMAKE_CALC, "entry": "CMakeLists.txt"},
+             "mesh": {"files": files, "entry": "meson.build", "exports": 'libs = ["mesh"]'}},
+            main, "[versions.default.deps.mesh]\n",
+        )
+        recipe = work / "app" / "packages" / "m" / "mesh" / "gnb.toml"
+        recipe.write_text(recipe.read_text() + '[versions."1.0.0".deps.calc]\n')
+        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        assert (work / "out" / "packages" / "calc" / "pkgconfig" / "calc.pc").is_file()
+        build(capsys, work / "out")
+        assert program(work / "out") == "2"  # base_value: BASE_PRIV + 1
 
     def test_the_packages_and_their_targets_are_written_with_the_output_info(self, capsys, work):
         project = self.meson_project(work)
@@ -476,14 +610,20 @@ mesh = static_library('mesh', 'mesh.cpp', include_directories: include_directori
         assert mesh["includes"] and "link_libraries" not in mesh
         assert mesh["type"] == "archive" and cps["default_components"] == ["mesh"]
 
-    @pytest.mark.parametrize("value", ["0.5", "3000000000"])
-    def test_a_number_json_cannot_hold_is_written_as_a_gn_literal(self, capsys, work, value):
-        # a float and an integer beyond 32 bits are GN literals now: `info.gni` is GN
-        # text, not JSON, so GN takes both natively
-        project = self.meson_project(work, f"[versions.default.deps.mesh]\noptions = {{ greeting = {value} }}\n")
+    def test_a_large_integer_is_written_as_a_gn_literal(self, capsys, work):
+        project = self.meson_project(
+            work, "[versions.default.deps.mesh]\noptions = { greeting = 3000000000 }\n"
+        )
         assert gnb(capsys, "config", "out", "-b", project)[0] == 0
         info = (work / "out" / "packages" / "mesh" / "info.gni").read_text()
-        assert f'["greeting", {value}]' in info
+        assert '["greeting", 3000000000]' in info
+
+    def test_a_float_option_is_refused_at_plan_time(self, capsys, work):
+        project = self.meson_project(
+            work, "[versions.default.deps.mesh]\noptions = { greeting = 0.5 }\n"
+        )
+        code, _, err = gnb(capsys, "config", "out", "-b", project)
+        assert code == 2 and "float options are not supported" in err
 
     def test_meson_must_be_installed(self, capsys, work, monkeypatch):
         project = self.meson_project(work)
@@ -550,6 +690,34 @@ class TestCrossCompile:
         ]
         assert f"pkg_config_libdir = {meson_list([f'{root}/{r}' for r in listed])}" in cross
         assert f"sys_root = {meson_string(root)}" in cross
+
+    @needs_meson
+    def test_a_meson_packages_dependency_is_found_in_a_cross_build_too(self, capsys, work, arm):
+        """The dependency's `.pc` directory travels in the cross file (`pkg_config_libdir`),
+        since the environment of a cross configure is the build machine's."""
+        mesh = MESON_MESH["meson.build"].replace(
+            "mesh = static_library(", "star_dep = dependency('star')\nmesh = static_library("
+        ).replace("c_args: [", "dependencies: [star_dep], c_args: [")
+        files = {
+            **MESON_MESH, "meson.build": mesh,
+            "include/star.h": "int star_level(void);\n",
+            "mesh.c": '#include "mesh.h"\n#include "star.h"\n'
+                      "const char *mesh_greeting(void) { return GREETING + star_level() - 1; }\n",
+        }
+        project = write_native_project(
+            work / "app",
+            {"star": {"files": GN_STAR, "exports": 'libs = ["star"]'},
+             "mesh": {"files": files, "entry": "meson.build", "exports": MESH_EXPORTS}},
+            MESH_MAIN, '[versions.default.deps.mesh]\noptions = { greeting = "hello" }\n',
+        )
+        recipe = work / "app" / "packages" / "m" / "mesh" / "gnb.toml"
+        recipe.write_text(recipe.read_text() + '[versions."1.0.0".deps.star]\n')
+        assert gnb(capsys, "config", "out", "-b", project, "-p", arm)[0] == 0
+        cross = (work / "out" / "packages" / "mesh" / "build" / "gnb-cross.ini").read_text()
+        star_pc = work / "out" / "packages" / "star" / "pkgconfig"
+        assert f"pkg_config_libdir = {meson_list([str(star_pc)])}" in cross
+        build(capsys, work / "out")  # the ARM binary is built, not run
+        assert elf_machine(work / "out" / "app.elf") == ELF_MACHINE_ARM
 
     def test_a_profile_for_another_cpu_than_its_compiler_is_refused_before_building(
         self, capsys, work, arm
@@ -832,6 +1000,191 @@ class TestGNPackage:
         assert (work / "out" / "packages" / "star" / "build" / ".gn").is_file()
         assert (work / "out" / "packages" / "star" / "build" / "build.ninja").is_file()
 
+    def test_a_complete_archive_is_linked_alone(self, capsys, work):
+        """A `complete_static_lib` carries its own `source_set` dependencies, so GN links the
+        archive by itself. Its registration must not also hand a consumer those objects: the
+        archive and an object that is already inside it are one definition, seen twice."""
+        root = write_project(work / "app", "[versions.default.deps.star]\n")
+        write_files(root / "third_party" / "star", {
+            "BUILD.gn": (
+                'config("star_public") { include_dirs = [ "include" ] }\n'
+                'source_set("base") { sources = [ "base.c" ]\n'
+                '  public_configs = [ ":star_public" ]\n}\n'
+                'static_library("star") {\n  complete_static_lib = true\n'
+                '  deps = [ ":base" ]\n  public_configs = [ ":star_public" ]\n}\n'
+            ),
+            "include/star.h": "int star_level(void);\n",
+            "base.c": "int star_level(void) { return 3; }\n",
+        })
+        write_recipe(root / "packages", "star", {"1.0.0": ""},
+                     url=str(root / "third_party" / "star"),
+                     extra='[versions.default.exports]\nlibs = ["star"]\n')
+        write_files(root, {
+            "main.c": STAR_MAIN,
+            "BUILD.gn": 'gnb_package("star") {}\n\nexecutable("app") {\n'
+                        '  sources = [ "main.c" ]\n  deps = [ ":star" ]\n}\n',
+        })
+        assert gnb(capsys, "config", "out", "-b", root)[0] == 0
+        registered = (work / "out" / "packages" / "star" / "BUILD.gn").read_text()
+        group = registered[registered.index('group("star") {'):]
+        assert '":base"' not in group.split("\n}")[0]  # the archive links alone
+        assert "base.o" not in group.split("\n}")[0]
+        build(capsys, work / "out")  # would be "multiple definition" otherwise
+        assert program(work / "out") == "3"
+
+    def test_a_target_does_not_publish_what_a_package_dependency_published(
+        self, capsys, work
+    ):
+        """`public_deps = [ ":star" ]` on a target merges the dependency's public configs
+        into it, and the dependency here is another package's registration. Those are the
+        registration's requirements, not this package's: declared as this package's
+        outputs they were hardlinked into its build directory and linked beside the real
+        archives — the same objects twice, from two paths."""
+        root = write_project(work / "app", "[versions.default.deps.mesh]\n")
+        write_files(root / "third_party" / "star", {
+            "BUILD.gn": (
+                'config("star_public") { include_dirs = [ "include" ] }\n'
+                'static_library("star") { sources = [ "star.c" ]\n'
+                '  public_configs = [ ":star_public" ]\n}\n'
+            ),
+            "include/star.h": "int star_level(void);\n",
+            "star.c": "int star_level(void) { return 1; }\n",
+        })
+        write_files(root / "third_party" / "mesh", {
+            "BUILD.gn": (
+                'gnb_package("star") {}\n'
+                'config("mesh_public") { include_dirs = [ "." ] }\n'
+                'source_set("mesh") { sources = [ "mesh.c" ]\n'
+                '  public_deps = [ ":star" ]\n  public_configs = [ ":mesh_public" ]\n}\n'
+                'static_library("libmesh") { deps = [ ":mesh" ]\n'
+                '  public_configs = [ ":mesh_public" ]\n}\n'
+            ),
+            "mesh.h": "int mesh_value(void);\n",
+            "mesh.c": (
+                '#include "star.h"\nint mesh_value(void) { return star_level() + 1; }\n'
+            ),
+        })
+        write_recipe(root / "packages", "star", {"1.0.0": ""},
+                     url=str(root / "third_party" / "star"),
+                     extra='[versions.default.exports]\nlibs = ["star"]\n')
+        recipe = write_recipe(root / "packages", "mesh", {"1.0.0": ""},
+                              url=str(root / "third_party" / "mesh"),
+                              extra='[versions.default.exports]\nlibs = ["libmesh"]\n')
+        recipe = recipe / "gnb.toml"
+        recipe.write_text(
+            recipe.read_text() + '[versions."1.0.0".deps.star]\nversion = "1.0.0"\n'
+        )
+        write_files(root, {
+            "main.c": (
+                '#include <stdio.h>\n#include "mesh.h"\n'
+                'int main(void) { printf("%d\\n", mesh_value()); return 0; }\n'
+            ),
+            "BUILD.gn": 'gnb_package("mesh") {}\n\nexecutable("app") {\n'
+                        '  sources = [ "main.c" ]\n  deps = [ ":mesh" ]\n}\n',
+        })
+        assert gnb(capsys, "config", "out", "-b", root)[0] == 0
+        registered = (work / "out" / "packages" / "mesh" / "BUILD.gn").read_text()
+        # the dependency's files are not this package's outputs, and its requirements
+        # are not this package's configs
+        assert "packages/mesh/build/packages/" not in registered
+        assert str(root / "third_party" / "star" / "include") not in registered
+        link = link_of(work)
+        libs = next(
+            line for line in link.splitlines() if line.startswith("  libs = ")
+        )
+        assert libs.count("libstar.a") == 1 and libs.count("libmesh.a") == 1
+        assert "build/packages/" not in link  # no other package's nested copies
+        build(capsys, work / "out")
+        assert program(work / "out") == "2"
+        assert not (work / "out" / "packages" / "mesh" / "build" / "packages").exists()
+
+    def test_an_archive_absorbs_only_what_it_carries_itself(self, capsys, work):
+        """A `complete_static_lib` merges its dependencies' objects; a plain archive does not.
+        A package may build both, and the plain one must keep its own link deps even when the
+        complete one happens to carry the same objects."""
+        root = write_project(work / "app", "[versions.default.deps.star]\n")
+        write_files(root / "third_party" / "star", {
+            "BUILD.gn": (
+                'config("star_public") { include_dirs = [ "include" ] }\n'
+                'source_set("core") { sources = [ "core.c" ]\n'
+                '  public_configs = [ ":star_public" ]\n}\n'
+                'static_library("side") { sources = [ "side.c" ]\n'
+                '  deps = [ ":core" ]\n  public_configs = [ ":star_public" ]\n}\n'
+                'static_library("full") {\n  complete_static_lib = true\n'
+                '  deps = [ ":core" ]\n}\n'
+            ),
+            "include/star.h": "int side_value(void);\n",
+            "core.c": "int core_value(void) { return 4; }\n",
+            "side.c": (
+                "int core_value(void);\nint side_value(void) { return core_value() + 1; }\n"
+            ),
+        })
+        write_recipe(root / "packages", "star", {"1.0.0": ""},
+                     url=str(root / "third_party" / "star"),
+                     extra='[versions.default.exports]\nlibs = ["side"]\n')
+        write_files(root, {
+            "main.c": (
+                '#include <stdio.h>\n#include "star.h"\n'
+                'int main(void) { printf("%d\\n", side_value()); return 0; }\n'
+            ),
+            "BUILD.gn": 'gnb_package("star") {}\n\nexecutable("app") {\n'
+                        '  sources = [ "main.c" ]\n  deps = [ ":star" ]\n}\n',
+        })
+        code, _, err = gnb(capsys, "config", "out", "-b", root)
+        assert code == 0, err
+        registered = (work / "out" / "packages" / "star" / "BUILD.gn").read_text()
+        group = registered[registered.index('group("side") {'):]
+        assert '":core"' in group.split("\n}")[0]  # a plain archive carries no objects
+        build(capsys, work / "out")  # "undefined reference to core_value" otherwise
+        assert program(work / "out") == "5"
+
+    def test_a_package_dropped_from_the_plan_is_unregistered(self, capsys, work):
+        """Its `BUILD.gn` and `.cps` would otherwise keep answering `gnb_package` and
+        `gnb_whole_config`, and the project would keep linking a library it no longer has."""
+        root = self.star_project(work)
+        gnb(capsys, "config", "out", "-b", root)
+        build(capsys, work / "out")
+        assert program(work / "out") == "1"
+        (root / "gnb.toml").write_text('name = "app"\nrepos = ["packages"]\n[versions.default]\n')
+        write_files(root, {
+            "BUILD.gn": 'executable("app") {\n  sources = [ "main.c" ]\n}\n',
+            "main.c": "int main(void) { return 0; }\n",
+        })
+        code, _, err = gnb(capsys, "build", "out", "-c")
+        assert code == 0, err
+        assert not (work / "out" / "packages" / "star").exists()
+        assert not (work / "out" / "interfaces" / "star").exists()
+        build(capsys, work / "out")
+        assert program(work / "out") == ""
+
+    def test_a_directory_in_the_output_that_gnb_did_not_register_is_kept(
+        self, capsys, work
+    ):
+        """The output directory may be the project's own, whose `packages/` then also holds
+        the recipe repository: only what gnb wrote a registration into is removed."""
+        root = self.star_project(work)
+        gnb(capsys, "config", "out", "-b", root)
+        recipes = work / "out" / "packages" / "recipes"
+        write_files(recipes, {"l/lib/gnb.toml": ""})
+        (work / "out" / "packages" / "star" / "info.gni").write_text("")
+        (root / "gnb.toml").write_text('name = "app"\nrepos = ["packages"]\n[versions.default]\n')
+        write_files(root, {
+            "BUILD.gn": 'executable("app") {\n  sources = [ "main.c" ]\n}\n',
+            "main.c": "int main(void) { return 0; }\n",
+        })
+        code, _, err = gnb(capsys, "build", "out", "-c")
+        assert code == 0, err
+        assert not (work / "out" / "packages" / "star").exists()
+        assert not (work / "out" / "interfaces" / "star").exists()
+        assert (recipes / "l" / "lib" / "gnb.toml").is_file()
+
+    def test_a_package_whose_source_is_gone_is_named(self, capsys, work):
+        root = self.star_project(work)
+        gnb(capsys, "config", "out", "-b", root)
+        shutil.rmtree(root / "third_party" / "star")
+        code, _, err = gnb(capsys, "build", "out")
+        assert code == 2 and "star: its source is missing from" in err and "gnb config" in err
+
     def test_a_consumer_can_link_a_package_library_in_full(self, capsys, work):
         """A GN package's archive is as linkable in full as a CMake one's: the table
         names every static library, exported or not."""
@@ -938,8 +1291,12 @@ class TestGNPackage:
         assert code == 0, err
         registered = (work / "out" / "packages" / "mid" / "BUILD.gn").read_text()
         assert 'config("base_public")' not in registered  # the dependency's, not mid's
+        interface = (work / "out" / "interfaces" / "mid" / "BUILD.gn").read_text()
+        assert "action(" not in interface and "outputs =" not in interface
+        assert 'config("base_public")' not in interface  # the dependency's, not mid's
         build(capsys, work / "out")
         assert program(work / "out") == "5"
+        assert not (work / "out" / "packages" / "mid" / "build" / "packages").exists()
 
     def test_editing_its_build_file_regenerates_the_graph_in_one_build(self, capsys, work):
         gnb(capsys, "config", "out", "-b", self.star_project(work))
@@ -952,6 +1309,154 @@ class TestGNPackage:
         )
         build(capsys, work / "out")
         assert program(work / "out") == "9"
+
+    def test_editing_its_public_config_refreshes_its_cps_on_build(self, capsys, work):
+        root = self.star_project(work)
+        assert gnb(capsys, "config", "out", "-b", root)[0] == 0
+        build(capsys, work / "out")
+        build_file = root / "third_party" / "star" / "BUILD.gn"
+        build_file.write_text(
+            build_file.read_text().replace(
+                'defines = [ "STAR_LEVEL=$star_level" ]',
+                'defines = [ "STAR_LEVEL=$star_level", "EXTRA=7" ]',
+            )
+        )
+        build(capsys, work / "out")
+        cps_text = (work / "out" / "packages" / "star" / "cps" / "star.cps").read_text()
+        registered = (work / "out" / "packages" / "star" / "BUILD.gn").read_text()
+        assert '"EXTRA"' in cps_text and "EXTRA=7" in registered
+
+    def test_the_package_dotfile_names_the_package_not_its_source_directory(
+        self, capsys, work
+    ):
+        root = write_project(work / "app", "[versions.default.deps.star]\n")
+        source = work / "source"
+        write_files(source, GN_STAR)
+        write_recipe(root / "packages", "star", {"1.0.0": ""}, url=str(source),
+                     extra='[versions.default.exports]\nlibs = ["star"]\n')
+        write_files(root, {
+            "main.c": STAR_MAIN,
+            "BUILD.gn": 'gnb_package("star") {}\nexecutable("app") { sources = [ "main.c" ] '
+                        'deps = [ ":star" ] }\n',
+        })
+        assert gnb(capsys, "config", "out", "-b", root)[0] == 0
+        dotfile = (work / "out" / "packages" / "star" / "build" / ".gn").read_text()
+        assert 'gnb_project_name = "star"' in dotfile
+        assert 'gnb_project_name = "source"' not in dotfile
+        build(capsys, work / "out")
+        assert program(work / "out") == "1"
+
+    def test_a_package_turned_binary_drops_its_stale_registration(self, capsys, work):
+        root = self.star_project(work)
+        (root / "BUILD.gn").write_text(
+            'executable("app") { sources = [ "main.c" ] }\n'
+        )
+        write_files(root, {"main.c": "int main(void) { return 0; }\n"})
+        assert gnb(capsys, "config", "out", "-b", root)[0] == 0
+        recipe = root / "packages" / "s" / "star" / "gnb.toml"
+        recipe.write_text(recipe.read_text().replace('kind = "source"', 'kind = "binary"'))
+        code, _, err = gnb(capsys, "config", "out", "-b", root)
+        assert code == 0, err
+        directory = work / "out" / "packages" / "star"
+        assert (directory / "info.gni").is_file()
+        assert not (directory / "BUILD.gn").exists()
+        assert not (directory / "cps").exists()
+        assert not (directory / "pkgconfig").exists()
+        assert not (directory / "build").exists()
+        assert not (work / "out" / "interfaces" / "star").exists()
+
+    def test_whole_config_names_differ_for_lib_names_that_used_to_collide(
+        self, capsys, work
+    ):
+        root = write_project(work / "app", "[versions.default.deps.star]\n")
+        write_files(root / "third_party" / "star", {
+            "BUILD.gn": (
+                'config("pub") { include_dirs = [ "include" ] }\n'
+                'static_library("a-b") { sources = [ "a-b.c" ] public_configs = [ ":pub" ] }\n'
+                'static_library("a_b") { sources = [ "a_b.c" ] public_configs = [ ":pub" ] }\n'
+            ),
+            "include/star.h": "int f1(void); int f2(void);\n",
+            "a-b.c": '#include <stdio.h>\n'
+                     '__attribute__((constructor)) static void r1(void) { puts("r1"); }\n'
+                     "int f1(void) { return 1; }\n",
+            "a_b.c": '#include <stdio.h>\n'
+                     '__attribute__((constructor)) static void r2(void) { puts("r2"); }\n'
+                     "int f2(void) { return 2; }\n",
+        })
+        write_recipe(root / "packages", "star", {"1.0.0": ""},
+                     url=str(root / "third_party" / "star"),
+                     extra='[versions.default.exports]\nlibs = ["a-b", "a_b"]\n')
+        write_files(root, {
+            "main.c": '#include <stdio.h>\n#include "star.h"\n'
+                      'int main(void) { printf("%d\\n", f1() + f2()); return 0; }\n',
+            "BUILD.gn": (
+                'gnb_package("star") {}\n'
+                'gnb_whole_config("whole") { libs = [ "star:a-b", "star:a_b" ] }\n'
+                'executable("app") { sources = [ "main.c" ] deps = [ ":star" ] '
+                'configs += [ ":whole" ] }\n'
+            ),
+        })
+        assert gnb(capsys, "config", "out", "-b", root)[0] == 0
+        build(capsys, work / "out")
+        assert program(work / "out") == "r1\nr2\n3"
+
+    def test_gnb_keeps_an_absolute_script_path(self, capsys, work):
+        project = TestPackageGni().project(work)
+        gni = project / "packages" / "k" / "kit" / "conv.gni"
+        absolute = str(work / "kit" / "scripts" / "conv.py")
+        gni.write_text(gni.read_text().replace('script = "scripts/conv.py"',
+                                               f'script = "{absolute}"'))
+        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        build(capsys, work / "out")
+        assert program(work / "out") == "hello"
+
+    def test_a_project_in_a_directory_with_spaces_builds_and_regenerates(self, capsys, work):
+        root = work / "app dir"
+        out = work / "out dir"
+        write_native_project(
+            root, {"star": {"files": GN_STAR, "exports": 'libs = ["star"]'}}, STAR_MAIN
+        )
+        assert gnb(capsys, "config", out, "-b", root)[0] == 0
+        build(capsys, out)
+        assert program(out) == "1"
+        gn = root / "third_party" / "star" / "BUILD.gn"
+        gn.write_text(gn.read_text().replace("star_level = 1", "star_level = 9"))
+        build(capsys, out)
+        assert program(out) == "9"
+    def test_a_dependency_reaches_only_the_targets_that_use_it(self, capsys, work):
+        """A package's public flags come through GN (`gnb_package`), target by target: a
+        target that does not depend on the package compiles without them. Merging them into
+        the project's own config would give them to every target."""
+        root = self.star_project(work)
+        write_files(root, {
+            "main.c": (
+                '#include <stdio.h>\n#include "star.h"\n#ifndef STAR_LEVEL\n'
+                '#error "a target that uses star must see its defines"\n#endif\n'
+                'int main(void) { printf("%d\\n", star_level()); return 0; }\n'
+            ),
+            "BUILD.gn": (
+                'gnb_package("star") {}\n\n'
+                'executable("app") { sources = [ "main.c" ] deps = [ ":star" ] }\n'
+                'executable("bystander") { sources = [ "bystander.c" ] }\n'
+            ),
+            "bystander.c": (
+                '#ifdef STAR_LEVEL\n#error "a target that does not use star must not see '
+                'its defines"\n#endif\nint main(void) { return 0; }\n'
+            ),
+        })
+        write_files(root / "third_party" / "star", {
+            "star.c": (
+                '#include "star.h"\nint star_level(void) {\n'
+                '#ifdef STAR_LEVEL\n  return STAR_LEVEL;\n#else\n  return 0;\n#endif\n}\n'
+            )
+        })
+        assert gnb(capsys, "config", "out", "-b", root)[0] == 0
+        dotfile = (work / "out" / ".gn").read_text()
+        assert "STAR_LEVEL" not in dotfile  # the project's config is the profile's alone
+        build(capsys, work / "out")
+        assert program(work / "out") == "1"  # app: star's defines reached it through GN
+        result = subprocess.run([work / "out" / "bystander.elf"], capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr  # built, so it compiled without them
 
 
 class TestProject:
@@ -1196,22 +1701,40 @@ class TestDarwinStyle:
 
     def test_the_whole_archive_spelling_of_this_style_is_force_load(self, capsys, work):
         root, profile = self.project(work)
-        build_gn = root / "BUILD.gn"
-        build_gn.write_text(
+        self.whole(root, profile, capsys, work)
+        assert "-Wl,-force_load" in link_of(work) and "--whole-archive" not in link_of(work)
+
+    def test_a_toolchain_overrides_the_styles_whole_archive_spelling(self, capsys, work):
+        """One style serves many linkers: the toolchain says how its own linker spells
+        whole-archive, and only that archive is wrapped in it."""
+        root, profile = self.project(work)
+        toolchain = work / "clang-darwin.toml"
+        toolchain.write_text(
+            'cc = "clang"\ncxx = "clang++"\nar = "ar"\nstyle = "darwin"\n'
+            '[whole_archive]\nbegin = ["-Wl,--whole-archive"]\neach = []\n'
+            'end = ["-Wl,--no-whole-archive"]\n'
+        )
+        self.whole(root, profile, capsys, work)
+        link = link_of(work)
+        assert "-Wl,--whole-archive" in link and "-Wl,--no-whole-archive" in link
+        assert "-Wl,-force_load" not in link  # the style's spelling gave way
+
+    @staticmethod
+    def whole(root, profile, capsys, work):
+        """A project using one GN package, linking it in full."""
+        (root / "BUILD.gn").write_text(
             'gnb_package("x") {}\n\n'
             'gnb_whole_config("whole") { libs = [ "x:x" ] }\n\n'
             'executable("app") {\n  sources = [ "main.c" ]\n'
             '  deps = [ ":x" ]\n  configs += [ ":whole" ]\n}\n'
         )
         assert gnb(capsys, "config", "out", "-b", root, "-p", profile)[0] == 0
-        link = (work / "out" / "obj" / "app.ninja").read_text()
-        assert "-Wl,-force_load" in link and "--whole-archive" not in link
 
     def test_a_style_the_toolchain_file_ships_is_used(self, capsys, work):
         # a plain name is a builtin style; a path is the toolchain file's own .gni
         root, profile = self.project(work)
         style = work / "my-style.gni"
-        style.write_text((STYLES_DIR / "darwin.gni").read_text())
+        style.write_text((gnb_resources.styles() / "darwin.gni").read_text())
         toolchain = work / "clang-darwin.toml"
         toolchain.write_text(
             f'cc = "clang"\ncxx = "clang++"\nar = "ar"\nstyle = "{style.name}"\n'
@@ -1311,7 +1834,7 @@ class TestPackageGni:
         assert code == 2 and "Unable to load" in err and "conv.gni" in err
 
 
-LVGL_DEMO = Path(__file__).resolve().parents[2] / "demos" / "lvgl_sdl" / "packages" / "l" / "lvgl"
+LVGL_DEMO = Path(__file__).resolve().parents[2] / "packages" / "l" / "lvgl"
 LVGL_FILES = (
     "lvgl_image.gni", "lvgl_font.gni", "lvgl_image.py", "lvgl_font.py", "lvconf.py",
 )

@@ -5,6 +5,10 @@
 # with one group per exported target plus a "default" group of all of them (gnb writes it;
 # a package does not declare its own).
 #
+# The project's `gn gen` finds the full registrations under `packages/`; a package's own
+# `gn gen` finds the interface-only ones under `interfaces/` (`gnb_package_dir` in the
+# dotfile), so a package never claims another package's files under its own build directory.
+#
 #   gnb_package("mylib") {}                    # everything the package exports
 #   gnb_package("mylib") { deps = [ "a" ] }    # only the exported target "a"
 #   gnb_package("mylib") {
@@ -25,15 +29,15 @@ template("gnb_package") {
   _configs = []
   if (defined(invoker.deps)) {
     foreach(_dep, invoker.deps) {
-      _targets += [ "${gnb_output_dir}/packages/${target_name}:${_dep}" ]
+      _targets += [ "${gnb_package_dir}/${target_name}:${_dep}" ]
     }
   } else {
-    _targets = [ "${gnb_output_dir}/packages/${target_name}:default" ]
+    _targets = [ "${gnb_package_dir}/${target_name}:default" ]
   }
 
   if (defined(invoker.configs)) {
     foreach(_config, invoker.configs) {
-      _configs += [ "${gnb_output_dir}/packages/${target_name}:${_config}" ]
+      _configs += [ "${gnb_package_dir}/${target_name}:${_config}" ]
     }
   }
 
@@ -87,9 +91,46 @@ template("gnb_whole_config") {
       _libs += [ _lib ]
     }
   }
+  # the style's spelling, unless the toolchain names its own: the real linker decides,
+  # and one style serves several (GNU ld, lld, wasm-ld)
+  _whole = gnb_style_whole
+  if (defined(gnb_cc_toolchain.whole_archive)) {
+    _set = gnb_cc_toolchain.whole_archive
+    _begin = gnb_style_whole.begin
+    _each = gnb_style_whole.each
+    _end = gnb_style_whole.end
+    if (defined(_set.begin)) {
+      _begin = []
+      _begin = _set.begin
+    }
+    if (defined(_set.each)) {
+      _each = []
+      _each = _set.each
+    }
+    if (defined(_set.end)) {
+      _end = []
+      _end = _set.end
+    }
+    _whole = {}
+    _whole = {
+      begin = _begin
+      each = _each
+      end = _end
+    }
+  }
   _configs = []
   foreach(_lib, _libs) {
-    _id = string_replace(string_replace(string_replace(_lib, ":", "__"), ".", "_"), "-", "_")
+    # Escape `_` first, then every other separator with its own two-character code: the
+    # encoding is reversible, so `pkg:a-b` and `pkg:a_b` cannot name the same config.
+    _id = string_replace(
+        string_replace(
+            string_replace(
+                string_replace(
+                    string_replace(_lib, "_", "__"),
+                    ":", "_C"),
+                ".", "_D"),
+            "-", "_H"),
+        "+", "_P")
     _configs += [ ":${target_name}__${_id}" ]
     config("${target_name}__${_id}") {
       _hits = filter_include(gnb_pkg_archives, [ "${_lib}=*" ])
@@ -97,9 +138,9 @@ template("gnb_whole_config") {
              "gnb_whole_config: no static library '${_lib}'; run `gnb config` again")
       _flags = []
       foreach(_hit, _hits) {
-        _flags += gnb_style_whole.each + [ string_replace(_hit, "${_lib}=", "") ]
+        _flags += _whole.each + [ string_replace(_hit, "${_lib}=", "") ]
       }
-      ldflags = gnb_style_whole.begin + _flags + gnb_style_whole.end
+      ldflags = _whole.begin + _flags + _whole.end
     }
   }
   config(target_name) {
@@ -129,7 +170,19 @@ template("gnb_action") {
                              "package",
                              "script",
                            ])
-    script = gnb_pkg_info.srcdir + "/" + invoker.script
+    _script = invoker.script
+    _normalized = string_replace(_script, "\\", "/")
+    _parts = string_split(_normalized, ":")
+    _absolute = filter_include([_normalized], [ "/*" ]) != []
+    if (len(_parts) >= 2 && len(_parts[0]) == 1 &&
+        filter_include([_parts[1]], [ "/*" ]) != []) {
+      _absolute = true
+    }
+    if (_absolute) {
+      script = _script
+    } else {
+      script = gnb_pkg_info.srcdir + "/" + _script
+    }
   }
 }
 

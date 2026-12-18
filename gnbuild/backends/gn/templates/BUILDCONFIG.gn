@@ -8,6 +8,10 @@ declare_args() {
   gnb_project_dir = ""
   gnb_output_dir = ""
   gnb_builtin_dir = ""
+  # where `gnb_package` finds package registrations in this `gn gen`: the project's
+  # output directory uses the full registrations under `packages/`; a package's own build
+  # uses the interface-only registrations under `interfaces/`
+  gnb_package_dir = ""
 
   # the profile's cross-build target ("" = this host); target_os/target_cpu follow below
   gnb_target_os = ""

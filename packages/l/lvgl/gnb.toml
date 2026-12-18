@@ -1,0 +1,12 @@
+name = "lvgl"
+kind = "source"
+
+[versions.default]
+# the official full source archive (the -lite release has no demos/)
+url = "https://github.com/lvgl/lvgl/archive/refs/tags/v${version}.tar.gz"
+entry = "CMakeLists.txt"
+# templates for the assets of the GUI: images and fonts converted at build time
+scripts = ["${pkgdir}/lvgl_image.gni", "${pkgdir}/lvgl_font.gni"]
+
+[versions."9.6.0"]
+hash = "b20ee3acc1bba13c62d854f9ebd62e4c51e0b443b1e0225892e86442defa84df"

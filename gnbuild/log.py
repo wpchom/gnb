@@ -47,8 +47,21 @@ def stream():
     return sys.stderr if sys.stderr is not None else _NOWHERE
 
 
+def _emit(text: str, end: str = "\n") -> None:
+    """Write one diagnostic line, best effort: a stream that cannot take it (a full disk, a
+    closed fd) drops it. Losing a progress line must never fail a build."""
+    try:
+        print(text, file=stream(), end=end, flush=True)
+    except OSError:
+        pass
+
+
 def use_color() -> bool:
-    """Colors only on a terminal, and never when NO_COLOR is set (https://no-color.org)."""
+    """Colors only on a terminal, and never when NO_COLOR is set (https://no-color.org).
+    On Windows only terminals known to render ANSI sequences get them (Windows Terminal
+    sets WT_SESSION, a POSIX emulator sets TERM; a plain conhost would print `^[[…`)."""
+    if os.name == "nt" and not (os.environ.get("WT_SESSION") or os.environ.get("TERM")):
+        return False
     return (
         stream().isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
     )
@@ -77,10 +90,7 @@ class _Handler(logging.Handler):
         else:
             style = self.STYLE.get(record.levelno)
             text = (paint(prefix, style) if style else prefix) + message
-        try:
-            print(text, file=stream(), flush=True)
-        except OSError:
-            pass  # diagnostics are best effort: a closed stderr has nowhere to put them
+        _emit(text)
 
 
 if not logger.handlers:
@@ -98,7 +108,20 @@ def is_verbose() -> bool:
 
 
 def result(text: str = "") -> None:
-    print(text, flush=True)
+    """A command's result, for scripts to capture: stdout, one line, rescanned by nothing.
+
+    A stdout that cannot take it is an error worth reporting (a full disk must not look
+    like success), but a reader that went away is not: `| head` closes the pipe, and that
+    is the shell's business, handled by `main`.
+    """
+    from . import GnbError  # here: log is imported before GnbError exists
+
+    try:
+        print(text, flush=True)
+    except BrokenPipeError:
+        raise
+    except OSError as error:
+        raise GnbError(f"cannot write the result: {error}") from error
 
 
 def tag(name: str) -> str:
@@ -126,7 +149,7 @@ def progress(label: str):
 
     def spin() -> None:
         for frame in itertools.cycle("|/-\\"):
-            print(f"\r{paint(label, style)} {frame}", end="", file=stream(), flush=True)
+            _emit(f"\r{paint(label, style)} {frame}", end="")
             if done.wait(0.1):
                 return
 
@@ -144,4 +167,4 @@ def progress(label: str):
             done.set()
             thread.join()
         closing = f"{paint(label, style)} {mark}"
-        print(f"\r{closing}" if animate else closing, file=stream(), flush=True)
+        _emit(f"\r{closing}" if animate else closing)

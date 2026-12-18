@@ -40,6 +40,34 @@ def test_closure_leaves_out_targets_nothing_exports_needs():
     assert [t.name for t in interface.closure()] == ["a"]
 
 
+def test_an_export_naming_an_unknown_component_is_an_error():
+    interface = Interface(
+        {"a": TargetInterface(name="a", libs=["/x/liba.a"])}, exports=["ghost"]
+    )
+    with pytest.raises(GnbError, match="exports unknown component 'ghost'"):
+        interface.closure("pkg")
+
+
+def test_a_dangling_reference_is_an_error_not_a_key_error():
+    interface = Interface({"a": target("a", link_deps=["missing"])}, ["a"])
+    with pytest.raises(GnbError, match="component 'a' requires unknown component 'missing'"):
+        interface.closure()
+
+
+def test_a_component_cycle_is_an_error_not_a_hang():
+    interface = Interface({"a": target("a", link_deps=["b"]), "b": target("b", link_deps=["a"])},
+                          ["a"])
+    with pytest.raises(GnbError, match="component dependency cycle: a -> b -> a"):
+        interface.closure()
+
+
+def test_a_long_chain_does_not_hit_the_recursion_limit():
+    names = [str(n) for n in range(1500)]
+    targets = {names[n]: target(names[n], link_deps=[names[n - 1]]) for n in range(1, 1500)}
+    targets["0"] = target("0")
+    assert [t.name for t in Interface(targets, [names[-1]]).closure()] == names
+
+
 @needs_gn
 def test_the_registration_is_valid_gn():
     interface = Interface(
@@ -61,16 +89,27 @@ def test_defines_with_quotes_and_dollars_are_escaped():
     assert 'defines = ["X=\\"a b\\"", "Y=\\$Z"]' in rendered
 
 
-def test_built_artifacts_are_declared_outputs_and_consumers_wait_for_the_action():
+def test_each_target_has_its_own_action_and_a_consumer_waits_for_that_one():
+    """Two libraries are two archives: one action each, so naming `a` builds `a` only."""
     interface = Interface({"a": target("a", link_deps=["b"]), "b": target("b")}, ["a"])
     rendered = text(interface)
-    assert 'outputs = [ "$root_build_dir/packages/p/build/libb.a", ' in rendered
-    assert '"$root_build_dir/packages/p/build/liba.a" ]' in rendered
+    assert 'action("b_build")' in rendered and 'action("a_build")' in rendered
+    assert (
+        '  outputs = [ "$root_build_dir/packages/p/build/libb.a" ]' in rendered
+        and '  outputs = [ "$root_build_dir/packages/p/build/liba.a" ]' in rendered
+    )
     assert (
         'group("a") {\n  public_configs = [ ":a_public" ]\n'
-        '  public_deps = [ ":b", ":p_build" ]'
+        '  public_deps = [ ":b", ":a_build" ]'
     ) in rendered
     assert 'group("default") {\n  public_deps = [ ":a" ]' in rendered
+
+
+def test_path_entries_use_forward_slashes_whatever_the_host_separator():
+    component = target("t", include_dirs=["C:\\sdk\\include"], lib_dirs=[], defines=["A=1"])
+    source = text(Interface({"t": component}, ["t"]))
+    assert '"C:/sdk/include"' in source and "C:\\\\sdk" not in source
+    assert '"A=1"' in source
 
 
 def test_a_consumer_links_the_dependencies_but_gets_only_the_targets_own_requirements():
@@ -110,7 +149,7 @@ def test_a_target_of_several_files_declares_and_builds_every_one():
     two = TargetInterface("two", artifact=f"{BUILD}/a.o", libs=[f"{BUILD}/b.o"])
     rendered = text(Interface({"two": two}, ["two"]))
     assert (
-        'outputs = [ "$root_build_dir/packages/p/build/a.o", '
+        '  outputs = [ "$root_build_dir/packages/p/build/a.o", '
         '"$root_build_dir/packages/p/build/b.o" ]'
     ) in rendered
     assert '"--targets",\n    "a.o",\n    "b.o",\n' in rendered
@@ -124,8 +163,8 @@ def test_a_file_built_once_is_declared_once():
     rendered = text(Interface({"a": a, "b": b}, ["a", "b"]))
     declared = rendered.split("outputs = [")[1].split("]")[0]
     assert declared.count("shared.o") == 1  # one build makes it, however many link it
-    # two configs, and one `--link` that places it in an importing package's graph
-    assert rendered.count('"$root_build_dir/packages/p/build/shared.o"') == 3 + 1
+    # every config names the one absolute file; no link copy is made under an importer's tree
+    assert rendered.count('"/o/packages/p/build/shared.o"') == 2
 
 
 def test_a_target_of_several_files_does_not_hide_libraries_outside_the_build_directory():
@@ -138,13 +177,21 @@ def test_a_target_of_several_files_does_not_hide_libraries_outside_the_build_dir
 def test_a_library_name_is_still_a_linker_switch():
     interface = Interface({"a": target("a", libs=["m", "-pthread"])}, ["a"])
     rendered = text(interface)
-    assert 'libs = [ "$root_build_dir/packages/p/build/liba.a", "m", "-pthread" ]' in rendered
+    assert 'libs = [ "/o/packages/p/build/liba.a", "m", "-pthread" ]' in rendered
 
 
 def test_a_header_only_package_has_no_action():
     rendered = text(Interface({"h": TargetInterface("h", include_dirs=["/h"])}, ["h"]))
     assert "action(" not in rendered and "public_deps = [ \":p_build\"" not in rendered
     assert 'group("h")' in rendered and 'group("default")' in rendered
+
+
+def test_actions_are_serialized_by_the_runner_lock_not_a_package_pool():
+    """A pool name is derived from the package name; a name with `.`/`+` becomes a GN label
+    that GN emits into ninja unescaped. The runner holds the lock for the build directory."""
+    rendered = text(Interface({"a": target("a"), "b": target("b")}, ["a", "b"]))
+    assert "pool(" not in rendered and "pool = " not in rendered
+    assert rendered.count("runner.py") == 2
 
 
 def test_a_prebuilt_package_is_rendered_without_a_build():
@@ -167,14 +214,24 @@ def test_names_gn_cannot_use_are_refused():
         text(Interface({"a b": target("a b")}, ["a b"]))
 
 
-def test_the_action_builds_the_package_where_it_lives_and_links_its_files_where_it_is_imported():
-    """Every dependent package imports this registration into its own `gn gen`, so the
-    declared paths follow that build's `$root_build_dir`, while the one real build and the
-    nested ninja name the package's own build directory."""
+def test_the_full_registration_declares_actions_and_names_files_by_absolute_path():
+    """The project's registration declares the build action (its outputs under
+    `$root_build_dir`), while the files consumers link are the project's output files by
+    absolute path, so the same registration works when imported from a package's own graph."""
     rendered = text(Interface({"a": target("a")}, ["a"]))
-    assert 'depfile = "$root_build_dir/packages/p/gen/p.d"' in rendered
-    assert 'rebase_path("$root_build_dir/packages/p/gen/p.d", root_build_dir)' in rendered
+    assert 'depfile = "$root_build_dir/packages/p/build/gen/a.d"' in rendered
+    assert 'rebase_path("$root_build_dir/packages/p/build/gen/a.d", root_build_dir)' in rendered
     assert 'outputs = [ "$root_build_dir/packages/p/build/liba.a" ]' in rendered
     assert '"-C",\n    "/o/packages/p/build",\n    "liba.a",' in rendered
-    assert '"--link",\n    "/o/packages/p/build/liba.a",\n    rebase_path("$root_build_dir/packages/p/build/liba.a", root_build_dir),' in rendered
+    assert 'libs = [ "/o/packages/p/build/liba.a" ]' in rendered
     assert 'script = "/r/runner.py"' in rendered
+
+
+def test_an_interface_registration_has_no_action_or_outputs():
+    rendered = render(
+        "p", Interface({"a": target("a")}, ["a"]), OUT, "package 'p'",
+        (BUILD, "/usr/bin/ninja", RUNNER), interface_only=True,
+    )
+    assert "action(" not in rendered and 'group("a_build")' not in rendered
+    assert "outputs =" not in rendered and "root_build_dir" not in rendered
+    assert 'config("a_public")' in rendered and 'libs = [ "/o/packages/p/build/liba.a" ]' in rendered
