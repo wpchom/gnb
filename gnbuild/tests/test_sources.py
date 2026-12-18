@@ -1,4 +1,5 @@
 import hashlib
+import os
 import subprocess
 import sys
 import tomllib
@@ -228,6 +229,15 @@ class TestCache:
         with pytest.raises(GnbError, match="invalid package name"):
             cache.download_root(name)
 
+    def test_a_symlinked_package_directory_is_refused(self, tmp_path):
+        cache = Cache(tmp_path / "cache")
+        (cache.root / "packages").mkdir(parents=True)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        os.symlink(outside, cache.root / "packages" / "lib")
+        with pytest.raises(GnbError, match="unsafe cache symlink"):
+            sources.fetch("lib", "1.0.0", "https://h/x.tar.gz", "0" * 64, cache, tmp_path)
+
     def test_the_global_cache_is_the_fallback_of_any_other(self, tmp_path):
         project = tmp_path / "project" / ".gnb"
         assert Cache.with_fallback(project).fallback.root == (Path.home() / ".gnb").resolve()
@@ -276,6 +286,21 @@ def test_an_archive_in_the_other_cache_is_extracted_not_downloaded_again(
     path = sources.fetch("lib", "1.0.0", url, sha, cache, tmp_path)
     assert path == cache.package_dir("lib", "1.0.0") and (path / "src.c").is_file()
     assert server.requests == []
+
+
+def test_a_fallback_entry_of_another_identity_is_not_an_error(lib, server, cache, tmp_path):
+    """A shared ~/.gnb entry of the same version with another hash is skipped; the primary
+    cache downloads its own instead (and the fallback stays untouched)."""
+    url, sha = lib
+    placed = tmp_path / "other" / "packages" / "lib" / "1.0.0"
+    write_files(placed, {"src.c": "other"})
+    (placed / sources.MARKER_FILE).write_text(
+        sources._marker_text({"url": url, "hash": "0" * 64, "version": "1.0.0"})
+    )
+    cache.fallback = Cache(tmp_path / "other")
+    path = sources.fetch("lib", "1.0.0", url, sha, cache, tmp_path)
+    assert path == cache.package_dir("lib", "1.0.0")
+    assert (placed / "src.c").read_text() == "other"
 
 
 def test_a_first_fetch_is_not_a_warning(lib, cache, tmp_path, capsys):

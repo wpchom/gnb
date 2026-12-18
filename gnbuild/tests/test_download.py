@@ -261,6 +261,8 @@ class TestCommands:
                 return terminal
 
         monkeypatch.setattr(sys, "stderr", Stream())
+        monkeypatch.delenv("NO_COLOR", raising=False)
+        monkeypatch.setenv("TERM", "xterm")
         args, _ = self.run(fake_tools, tmp_path, monkeypatch, "aria2c")
         assert f"--enable-color={flag}" in args
 

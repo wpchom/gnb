@@ -19,30 +19,12 @@ class LocatedRecipe(NamedTuple):
 
 
 def _dependency_order(graph):
-    """Dependency-first order of the names in `graph`; an explicit stack, so a deep chain
-    does not hit the interpreter's recursion limit."""
-    order, complete = [], set()
-    for start in sorted(graph):
-        if start in complete:
-            continue
-        active, stack = [start], [(start, iter(graph.get(start, [])))]
-        while stack:
-            name, children = stack[-1]
-            for child in children:
-                if child in active:
-                    chain = " -> ".join([*active[active.index(child):], child])
-                    raise GnbError(f"package dependency cycle: {chain}")
-                if child in complete:
-                    continue
-                active.append(child)
-                stack.append((child, iter(graph.get(child, []))))
-                break
-            else:
-                stack.pop()
-                active.pop()
-                complete.add(name)
-                order.append(name)
-    return order
+    """Dependency-first order of the names in `graph`; a cycle is a package dependency
+    error."""
+    try:
+        return utils.dependency_order(sorted(graph), lambda name: graph.get(name, []))
+    except ValueError as error:
+        raise GnbError(f"package dependency cycle: {error}") from error
 
 def _merge_configs(profile, recipe, requests, overlay):
     """A package's compile table: the profile's defaults, then the recipe's own and
@@ -187,22 +169,21 @@ class Solver:
         self._refused: dict[tuple[str, str], GnbError] = {}
         # (name, version key) -> the pinned RecipeVersion, so one pin is built once
         self._pinned: dict[tuple[str, str], object] = {}
-        # (name, constraint spec) -> (candidate keys or the refusal): a recipe's versions do
-        # not change during one solve, so each constraint set is asked once
+        # (name, constraint specs) -> candidate keys: a recipe's versions do not change
+        # during one solve, so each constraint set is asked once
         self._candidates_cache: dict[tuple[str, tuple[str, ...]], list[str]] = {}
         # package -> (the selected recipe object, its dependency requests): a package's own
         # table is read once, however many search branches reach it
         self._children_cache: dict[str, tuple] = {}
-        # the project node's configs/options: the profile's and gnb.toml's with the
-        # overrides on top, expanded the way ProjectNode.from_inputs does
+        # the project node's configs/options: the profile's shared configs, then the
+        # project's own, then the overrides (which replace a key whole), expanded the
+        # way ProjectNode.from_inputs does
         values = {"project_dir": utils.posix(self.root), "srcdir": utils.posix(self.root),
                   "version": project.version}
-        self.project_configs = utils.expand_variables(
-            {**profile.configs, **project.configs, **(config_overrides or {})}, values
-        )
-        self.project_options = utils.expand_variables(
-            {**profile.options, **project.options, **(option_overrides or {})}, values
-        )
+        configs = _merge_configs(profile.configs, project.configs, [], config_overrides)
+        options = {**profile.options, **project.options, **(option_overrides or {})}
+        self.project_configs = utils.expand_variables(configs, values)
+        self.project_options = utils.expand_variables(options, values)
 
     def solve(self) -> tuple[dict[str, PackageNode], list[str]]:
         """Return the selected packages by name and their dependency-first order; the
@@ -255,6 +236,7 @@ class Solver:
             deps=sorted(name for name, dep in self.project.deps.items() if dep.applies_to(self.profile.target.key())),
             scripts=[],
             license=self.project.license,
+            description=self.project.description,
         )
 
     def _locate_recipe(self, name, entries) -> LocatedRecipe:
@@ -319,8 +301,9 @@ class Solver:
         return cached[1]
 
     def _constraints(self, name, entries) -> list[tuple[str, str]]:
-        """What is asked of package `name`: (version constraint, who asked) pairs."""
-        result = [(dep.version or "*", origin) for dep, origin, _ in entries]
+        """What is asked of package `name`: (version constraint, who asked) pairs; an
+        unspecified constraint is `""`."""
+        result = [(dep.version, origin) for dep, origin, _ in entries]
         overlay = self.profile.overrides.get(name)
         if overlay and overlay.version:
             result.append(
@@ -338,8 +321,10 @@ class Solver:
         if cached is not None:
             return cached
         recipe = self._locate_recipe(name, entries).recipe
+        # a recipe's top-level `version` is the pin a plain dependency ("" spec) selects
+        plain = all(spec == "" for spec, _ in wanted)
         try:
-            rules = [semver.parse_constraint(spec) for spec, _ in wanted]
+            rules = [semver.parse_constraint(spec or "*") for spec, _ in wanted]
             matching = sorted(
                 (
                     key
@@ -359,6 +344,14 @@ class Solver:
                 f"package {name!r}: no version satisfies {origins}; "
                 f"available: {', '.join(sorted(recipe.versions.keys() - {'default'}))}"
             )
+        if plain and recipe.version:
+            if recipe.version in matching:
+                matching = [recipe.version, *(key for key in matching if key != recipe.version)]
+            else:
+                raise GnbError(
+                    f"package {name!r}: default version pin {recipe.version!r} does not "
+                    f"satisfy {_describe_constraints(wanted)}"
+                )
         self._candidates_cache[cache_key] = matching
         return matching
 
@@ -530,4 +523,5 @@ class Solver:
             options=utils.expand_variables(options, values),
             deps=deps,
             scripts=scripts,
+            description=recipe.description,
         )

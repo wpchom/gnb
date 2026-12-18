@@ -116,8 +116,8 @@ class Aria2Downloader(FileDownloader):
             "--auto-file-renaming=false", "--file-allocation=none", f"--user-agent={USER_AGENT}",
             "-d", str(part.parent), "-o", part.name,
         ]
-        # keep aria2c's colours on a terminal; plain text for logs and pipes
-        cmd.append(f"--enable-color={str(sys.stderr.isatty()).lower()}")
+        # keep aria2c's colours on a terminal (and honour NO_COLOR / TERM=dumb, as gnb does)
+        cmd.append(f"--enable-color={str(log.use_color()).lower()}")
         if not verbose:
             cmd += ["--console-log-level=warn", "--download-result=hide", "--summary-interval=0"]
             cmd.append("--show-console-readout=false")

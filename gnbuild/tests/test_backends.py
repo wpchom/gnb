@@ -62,6 +62,21 @@ def link_of(work):
     return (work / "out" / "obj" / "app.ninja").read_text()
 
 
+def test_a_meson_build_directory_matches_only_the_same_host_machine():
+    from types import SimpleNamespace
+
+    from gnbuild.backends.meson import MesonBackend
+
+    backend = SimpleNamespace(
+        configure_environment=lambda: ({"c": ("cc",)}, "linux", "x86_64")
+    )
+    matches = MesonBackend.environment_matches
+    assert matches(backend, ({"c": ("cc",)}, "linux", "x86_64"))
+    assert not matches(backend, ({"c": ("cc",)}, "linux", "aarch64"))
+    assert not matches(backend, ({"c": ("cc",)}, "none", "x86_64"))
+    assert not matches(backend, ({"c": ("other",)}, "linux", "x86_64"))
+
+
 def test_pkg_config_escapes_paths_with_spaces_and_punctuation(tmp_path):
     """pkg-config splits on whitespace before backslash unescaping; a path with a space or
     a flag with a quote must stay one token."""
@@ -763,6 +778,7 @@ class TestCrossCompile:
         )
         assert gnb(capsys, "config", "out", "-b", project, "-p", arm)[0] == 0
         assert not marker.exists()
+
 
 
 def probe_project(work, monkeypatch):
@@ -1835,9 +1851,8 @@ class TestPackageGni:
 
 
 LVGL_DEMO = Path(__file__).resolve().parents[2] / "packages" / "l" / "lvgl"
-LVGL_FILES = (
-    "lvgl_image.gni", "lvgl_font.gni", "lvgl_image.py", "lvgl_font.py", "lvconf.py",
-)
+LVGL_SCRIPTS = LVGL_DEMO / "scripts"
+LVGL_FILES = ("lvgl_image.gni", "lvgl_font.gni")
 
 
 class TestLvglTemplates:
@@ -1846,13 +1861,19 @@ class TestLvglTemplates:
     file they produce."""
 
     IMAGE_PY = (
-        "import pathlib, sys\n"
+        "import json, pathlib, sys\n"
         "args = sys.argv[1:]\n"
-        "out = pathlib.Path(args[args.index('-o') + 1])\n"
-        "name = args[args.index('--name') + 1]\n"
-        "out.mkdir(parents=True, exist_ok=True)\n"
-        "(out / (name + '.c')).write_text("
-        "'/* %s */\\nconst int %s = 1;\\n' % (' '.join(args), name))\n"
+        "def opt(flag, default=''):\n"
+        "    return args[args.index(flag) + 1] if flag in args else default\n"
+        "out = pathlib.Path(opt('--output'))\n"
+        "out.parent.mkdir(parents=True, exist_ok=True)\n"
+        "name = opt('--name')\n"
+        "out.write_text('/* %s */\\nconst int %s = 1;\\n' % (' '.join(args), name))\n"
+        "plan = json.loads(pathlib.Path(opt('--plan')).read_text())\n"
+        "conf = plan['packages'].get('lvgl', {}).get('options', {}).get("
+        "'LV_BUILD_CONF_PATH', '')\n"
+        "pathlib.Path(opt('--depfile')).write_text("
+        "f'{out}: {conf}\\n' if conf else f'{out}:\\n')\n"
     )
     NPX = (
         f"#!{sys.executable}\n"
@@ -1916,13 +1937,16 @@ executable("app") {
         "int main(void) { printf(\"%d\\n\", a + b + f_16 + f_32); return 0; }\n"
     )
 
-    def configure(self, capsys, work, monkeypatch, build_gn=BUILD_GN, files=(), conf=LV_CONF):
+    def configure(
+        self, capsys, work, monkeypatch, build_gn=BUILD_GN, files=(), conf=LV_CONF,
+        real_image=False,
+    ):
         """`gnb config` of a project using the templates; `capsys` is None to run silently."""
         fake = work / "bin"
         write_files(fake, {"npx": self.NPX})
         (fake / "npx").chmod(0o755)
         monkeypatch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
-        write_files(work / "lvgl", {"scripts/LVGLImage.py": self.IMAGE_PY, "include/lv.h": "\n"})
+        write_files(work / "lvgl", {"include/lv.h": "\n"})
         root = write_project(work / "app", "[versions.default.deps.lvgl]\n")
         if conf is not None:
             (root / "lv_conf.h").write_text(conf)
@@ -1944,6 +1968,16 @@ executable("app") {
         )
         for name in LVGL_FILES:
             shutil.copy(LVGL_DEMO / name, recipe / name)
+        write_files(recipe / "scripts", {
+            "lvgl_font.py": (LVGL_SCRIPTS / "lvgl_font.py").read_text(),
+            "lvconf.py": (LVGL_SCRIPTS / "lvconf.py").read_text(),
+            "lvgl_image.py": (
+                (LVGL_SCRIPTS / "lvgl_image.py").read_text() if real_image else self.IMAGE_PY
+            ),
+        })
+        if real_image:
+            for name in ("img_codec.py", "img_pixels.py"):
+                shutil.copy(LVGL_SCRIPTS / name, recipe / "scripts" / name)
         write_files(root, {
             "BUILD.gn": build_gn, "main.c": self.MAIN_C, "a.png": "", "b.png": "", "f.ttf": "",
             **dict.fromkeys(files, ""),
@@ -1963,17 +1997,18 @@ executable("app") {
 
     def test_an_input_without_a_key_takes_the_default_of_args(self, out):
         text = self.generated(out, "img", "a.c")
-        assert "--cf RGB565" in text and "--premultiply" in text
+        assert "--format RGB565" in text and "--premultiply" in text
 
     def test_a_key_of_an_input_overrides_the_default_of_args(self, out):
         text = self.generated(out, "img", "b.c")
-        assert "--cf I8" in text and "RGB565" not in text and "--premultiply" in text
+        assert "--format I8" in text and "RGB565" not in text and "--premultiply" in text
 
     def test_every_converted_file_is_compiled_into_the_program(self, out):
         assert program(out) == "4"
 
-    def test_an_image_is_compressed_as_far_as_lv_conf_allows(self, out):
-        assert "--compress LZ4" in self.generated(out, "img", "a.c")
+    def test_a_default_compression_is_left_to_the_converter(self, out):
+        # the wrapper decides from lv_conf.h; it is passed only when asked for explicitly
+        assert "--compress" not in self.generated(out, "img", "a.c")
         assert "--compress NONE" in self.generated(out, "img", "b.c")  # asked for explicitly
 
     def test_without_a_decoder_in_lv_conf_an_image_is_not_compressed(
@@ -1981,13 +2016,13 @@ executable("app") {
     ):
         assert self.configure(capsys, work, monkeypatch, conf="#define LV_DPI_DEF 200\n")[0] == 0
         build(capsys, work / "out")
-        assert "--compress NONE" in self.generated(work / "out", "img", "a.c")
+        assert "--compress" not in self.generated(work / "out", "img", "a.c")
 
     def test_an_explicit_compression_the_decoder_lacks_is_refused(
         self, capfd, work, monkeypatch
     ):
         build_gn = self.BUILD_GN.replace('compress = "NONE"', 'compress = "RLE"')
-        assert self.configure(None, work, monkeypatch, build_gn)[0] == 0
+        assert self.configure(None, work, monkeypatch, build_gn, real_image=True)[0] == 0
         capfd.readouterr()
         assert gnbuild.main(["build", "out"]) == 2
         assert "RLE needs LV_USE_RLE=1" in capfd.readouterr().err
@@ -2048,7 +2083,7 @@ executable("app") {
         self, capfd, work, monkeypatch
     ):
         build_gn = self.BUILD_GN.replace('name = "a"', 'name = "1bad"')
-        assert self.configure(None, work, monkeypatch, build_gn)[0] == 0
+        assert self.configure(None, work, monkeypatch, build_gn, real_image=True)[0] == 0
         capfd.readouterr()
         assert gnbuild.main(["build", "out"]) == 2
         assert "'1bad' is not a valid C symbol" in capfd.readouterr().err

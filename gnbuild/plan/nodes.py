@@ -78,12 +78,13 @@ class ProjectNode(_Node):
     builddir: str
     name: str
     version: str
+    description: str  # the project's own words, recorded (not interpreted)
     repos: list[str]
     deps: list[str]
     config_overrides: dict  # the `--configs`/`--options` of `gnb config`, kept to plan again
     option_overrides: dict
     _types: ClassVar = {
-        "root": str, "builddir": str, "name": str, "version": str,
+        "root": str, "builddir": str, "name": str, "version": str, "description": str,
         "repos": list, "deps": list,
         "config_overrides": dict, "option_overrides": dict,
     }
@@ -102,7 +103,7 @@ class ProjectNode(_Node):
         solver puts them there); only the overrides are kept here, to plan again."""
         return cls(
             root=str(root), builddir=str(out), name=project.name, version=project.version,
-            repos=project.repos, deps=list(project.deps),
+            description=project.description, repos=project.repos, deps=list(project.deps),
             config_overrides=config_overrides, option_overrides=option_overrides,
         )
 
@@ -134,10 +135,12 @@ class PackageNode(_Node):
     deps: list[str]
     scripts: list[str]  # absolute paths of the GN files the package ships
     license: str  # the recipe's top-level `license`, "" when it names none
+    description: str  # the recipe's top-level `description`, "" when it names none
     _types: ClassVar = {
         "recipe": str, "kind": str, "version": str, "url": str, "hash": str,
         "root": str, "builddir": str, "entry": str, "exports": (dict, list),
         "configs": dict, "options": dict, "deps": list, "scripts": list, "license": str,
+        "description": str,
     }
     _string_lists: ClassVar = ("deps", "scripts")
 
@@ -153,14 +156,15 @@ class PackageNode(_Node):
 
     def move_source(self, source: Path) -> None:
         """Record that the source lives at `source` (found in the fallback cache) instead of
-        the planned `root`: `entry`, `configs` and `options` name paths under `root` and
-        move with it; the entry and `scripts` of a recipe (`${pkgdir}/...`) name the
-        recipe's directory and stay."""
+        the planned `root`: `entry`, `configs`, `options` and `scripts` name paths under
+        `root` and move with it; the entry and `scripts` of a recipe (`${pkgdir}/...`) name
+        the recipe's directory and stay."""
         if self.entry and Path(self.entry).is_relative_to(self.root):
             self.entry = str(source / Path(self.entry).relative_to(self.root))
         moved = lambda text: _rewrite_root(text, self.root, str(source))
         self.configs = utils.map_strings(self.configs, moved)
         self.options = utils.map_strings(self.options, moved)
+        self.scripts = [moved(path) for path in self.scripts]
         self.root = str(source)
 
     def check(self, where: str) -> None:

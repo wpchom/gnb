@@ -253,7 +253,7 @@ The `gcc` style serves GCC, clang and Emscripten. `--whole-archive` … `--no-wh
   .locks/<sha256(entry)>            # one per entry being fetched; the lock file stays
 ```
 
-Only complete content with a matching identity is reused; an identity conflict at the same version is an error asking you to delete the cache entry. Archive members are validated against symlink escapes and path traversal before extraction; repositories are cloned once at HEAD and cached by URL.
+Only complete content with a matching identity is reused; an identity conflict at the same version in the project cache is an error asking you to delete the cache entry (an entry of another identity in the shared `~/.gnb` is simply skipped: the project cache downloads its own). Archive members are validated against symlink escapes and path traversal before extraction; repositories are cloned once at HEAD and cached by URL.
 
 Selected versions are recorded in `build.json`, and `gnb build -c` keeps them (a newer release of a recipe does not move a build). `build.json` is written atomically with mode `0600`; a newly created output directory gets a `.gitignore` containing `*`. It may hold sensitive URLs/options and should not be committed.
 

@@ -33,13 +33,12 @@ extended inside an `if` (GN does not report an unset variable, it just links not
 `${...}` other than the four above is refused at `gnb config` rather than left to GN.
 """
 
-import json
 from pathlib import Path
 
 from ... import GnbError, utils
 from ...plan.nodes import PackageNode
 from ..external import ExternalBackend
-from ..gn import GN_IDE_JSON, GNBackend, PACKAGE_DOTFILE
+from ..gn import GNBackend, PACKAGE_DOTFILE
 from ..interface import DEFAULT_TARGET, Interface, safe_name
 
 BUILD_FILE = "BUILD.gn"
@@ -124,16 +123,7 @@ class PrebuiltBackend(ExternalBackend):
     def _introspect_targets(self, name: str, node: PackageNode) -> Interface:
         if name not in self._generated:
             raise GnbError(f"package {name!r}: not generated; run `gnb config` again")
-        listing = Path(node.builddir) / GN_IDE_JSON
-        if not listing.is_file():
-            raise GnbError(
-                f"package {name!r}: gn wrote no {GN_IDE_JSON} in {node.builddir}; "
-                "run `gnb config` again"
-            )
-        try:
-            described = json.loads(listing.read_text(encoding="utf-8"))["targets"]
-        except (ValueError, KeyError) as error:
-            raise GnbError(f"package {name!r}: unreadable {listing}: {error}") from error
+        described = self._gn_backend.read_ide_targets(name, node.builddir)
         root = self.package_dir(name)
         targets = {
             safe_name(label.rsplit(":", 1)[-1]): self._gn_backend._target_of(

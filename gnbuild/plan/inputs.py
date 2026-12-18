@@ -118,13 +118,17 @@ class Recipe:
 def select_version(
     recipe: Recipe, spec: str, profile_target: Target = Target()
 ) -> RecipeVersion:
-
-    """Select the highest version satisfying `spec` and overlay its recipe pin."""
+    """Select the version satisfying `spec` ("" = a plain dependency: the recipe's top-level
+    `version` pin when it names one, else the newest) and overlay its recipe pin."""
     keys = [key for key in recipe.versions if key != "default"]
-    try:
-        return pin_version(recipe, semver.highest_satisfying(spec or "*", keys), profile_target)
-    except ValueError as e:
-        raise GnbError(f"{recipe.name}: {e}") from e
+    if spec == "" and recipe.version and recipe.version in keys:
+        key = recipe.version
+    else:
+        try:
+            key = semver.highest_satisfying(spec or "*", keys)
+        except ValueError as e:
+            raise GnbError(f"{recipe.name}: {e}") from e
+    return pin_version(recipe, key, profile_target)
 
 
 def pin_version(

@@ -41,11 +41,19 @@ class Toolchain:
 
     def moved_source(self, node, source: Path) -> "Toolchain":
         """The same toolchain for its package's source living at `source` (found in the
-        fallback cache) instead of the planned `node.root`: a sysroot under the planned
-        one follows it."""
-        if self.sysroot and not Path(self.sysroot).is_dir():
-            sysroot = str(source / Path(self.sysroot).relative_to(node.root))
-            return replace(self, sysroot=sysroot)
+        fallback cache) instead of the planned `node.root`: a sysroot or a custom style
+        file under the planned one follows it."""
+        from .nodes import _rewrite_root
+
+        moved = lambda text: _rewrite_root(text, node.root, str(source))
+        sysroot = self.sysroot
+        if sysroot and not Path(sysroot).is_dir() and Path(sysroot).is_relative_to(node.root):
+            sysroot = str(source / Path(sysroot).relative_to(node.root))
+        style = self.style
+        if style and not self.builtin_style:
+            style = moved(style)
+        if (sysroot, style) != (self.sysroot, self.style):
+            return replace(self, sysroot=sysroot, style=style)
         return self
 
     @staticmethod

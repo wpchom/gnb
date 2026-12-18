@@ -87,6 +87,26 @@ def test_dependencies_of_a_rejected_candidate_do_not_leak(world):
     assert world.versions() == {"a": "1.0.0"}
 
 
+def test_a_recipe_top_level_version_pins_a_plain_dependency(world):
+    """`version = "1.2.0"` on the recipe is the pin a plain dependency selects."""
+    directory = world.recipe("lib", {"1.0.0": "", "2.0.0": ""})
+    path = directory / "gnb.toml"
+    path.write_text(path.read_text().replace('name = "lib"\n', 'name = "lib"\nversion = "1.0.0"\n', 1))
+    world.project("[deps.lib]\n")
+    assert world.versions()["lib"] == "1.0.0"
+    world.project('[deps.lib]\nversion = "^2"\n')
+    assert world.versions()["lib"] == "2.0.0"
+
+
+def test_a_default_pin_that_no_longer_exists_is_reported(world):
+    directory = world.recipe("lib", {"1.0.0": "", "2.0.0": ""})
+    path = directory / "gnb.toml"
+    path.write_text(path.read_text().replace('name = "lib"\n', 'name = "lib"\nversion = "3.0.0"\n', 1))
+    world.project("[deps.lib]\n")
+    with pytest.raises(GnbError, match="default version pin '3.0.0'"):
+        world.plan()
+
+
 def test_profile_version_constraint_narrows_the_choice(world):
     world.recipe("a", {"1.0.0": "", "2.0.0": ""})
     world.project("[deps.a]\n")
@@ -170,6 +190,17 @@ def test_configs_layer_profile_then_recipe_then_dependency_then_overlay(world):
         '[configs]\ncflags = ["-Oprofile"]\n[packages.override.c.configs]\ncflags = ["-Ooverlay"]\n'
     )
     assert world.plan().packages["c"].configs["cflags"] == ["-Ooverlay"]
+
+
+def test_project_configs_merge_shared_profile_and_project_lists(world):
+    """The project's own configs follow the profile's: a shared key is merged and
+    deduplicated, not replaced."""
+    world.recipe("a", {"1.0.0": ""})
+    world.project("[deps.a]\n[versions.default.configs]\ncflags = [\"-Oproject\"]\n")
+    world.profile('[configs]\ncflags = ["-Oprofile", "-Oproject"]\n')
+    assert world.plan().packages["app"].configs == {
+        "cflags": ["-Oprofile", "-Oproject"],
+    }
 
 
 def test_variables_expand_per_node(world):
@@ -267,6 +298,7 @@ def test_a_dependency_for_other_targets_stays_out_of_the_plan(world):
     "value, message",
     [
         ('platform = "x64"\n', "is not <os> or <os>-<cpu>"),
+        ('platform = "linux-"\n', "is not <os> or <os>-<cpu>"),
         ('platform = "linux-sparc"\n', "is not <os> or <os>-<cpu>"),
         ('platform = ["linux", "riscv"]\n', "is not <os> or <os>-<cpu>"),
         ("platform = []\n", "must be a string or a list of strings"),

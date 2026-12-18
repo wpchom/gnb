@@ -24,8 +24,11 @@ PLATFORM_HEAD = 'name = "lib"\n[versions.default]\nurl = "."\n'
 
 class TestProject:
     def test_missing_file_is_an_empty_project(self, tmp_path):
-        project = tp.load_project(tmp_path)
-        assert (project.name, project.repos, project.deps) == ("", [], {})
+        directory = tmp_path / "myapp"
+        directory.mkdir()
+        project = tp.load_project(directory)
+        assert (project.name, project.repos, project.deps) == ("myapp", ["packages"], {})
+        assert tp.load_project(tmp_path / "Not A Name").name == "project"
 
     def test_full_project(self, tmp_path):
         toml(tmp_path, '''name = "app"

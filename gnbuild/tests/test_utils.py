@@ -126,6 +126,23 @@ def test_run_stream_shows_child_output_on_stderr_and_keeps_stdout_clean(capfd):
     assert captured.out == ""
 
 
+def test_run_stream_with_a_non_file_stderr_still_keeps_stdout_clean(capsys, monkeypatch):
+    """stderr replaced by an object with no fileno (embedded use; tests): the child's output
+    is captured and forwarded to stderr, never stdout."""
+    import io
+
+    class Stream(io.StringIO):
+        def isatty(self):
+            return False
+
+    stream = Stream()
+    monkeypatch.setattr(sys, "stderr", stream)
+    code = "print('to-stdout'); import sys; print('to-stderr', file=sys.stderr)"
+    assert utils.run_command([sys.executable, "-c", code], "w", stream=True) == ""
+    assert "to-stdout" in stream.getvalue() and "to-stderr" in stream.getvalue()
+    assert capsys.readouterr().out == ""
+
+
 def test_run_logs_the_command_at_debug_level(capsys):
     from gnbuild import log
 

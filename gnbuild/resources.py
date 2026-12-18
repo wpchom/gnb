@@ -24,6 +24,7 @@ RESOURCES = (
     "backends/cmake/gnb_cps.cmake",
     "backends/gn/templates",
     "backends/runner.py",
+    "backends/filelock.py",
     "profiles/none.toml",
     "toolchains",
 )

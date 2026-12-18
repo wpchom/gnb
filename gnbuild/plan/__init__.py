@@ -119,14 +119,17 @@ class Plan:
 
     @staticmethod
     def fetch_repos(
-        root: Path, cache: Path, settings: DownloadSettings = DownloadSettings()
+        root: Path, cache: Path, settings: DownloadSettings = DownloadSettings(),
+        *, fetch: bool = True,
     ) -> list[Path]:
         """The recipe repositories of the project at `root` as local directories, in lookup
         order. This is the step that may fetch remote ones into the cache (on first use);
-        `Plan.create` only reads."""
+        `Plan.create` only reads. `fetch=False` uses only repositories already local or
+        cached."""
         root = Path(root).resolve()
         return repos.local_dirs(
-            tomlparse.load_project(root).repos, root, Cache.with_fallback(cache), settings
+            tomlparse.load_project(root).repos, root, Cache.with_fallback(cache), settings,
+            fetch=fetch,
         )
 
     @classmethod

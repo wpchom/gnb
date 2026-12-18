@@ -9,6 +9,7 @@ import pytest
 import gnbuild
 from gnbuild.backends.project import OutputDir
 from gnbuild.commands import Command
+from gnbuild.package.cache import Cache
 from gnbuild.package.download import DownloadSettings
 from gnbuild.plan import Plan, target
 
@@ -134,6 +135,51 @@ class TestConfig:
         code, out, _ = gnb(capsys, "config", "out", "-b", str(project), "--skip")
         assert code == 0 and (work / "out" / "build.json").is_file()
         assert not (work / ".gnb").exists() and server.requests == []
+
+    def test_skip_does_not_fetch_a_remote_recipe_repository(self, capsys, work, server):
+        import json
+
+        write_project(work / "app", repos=(server.url + "/m/",))
+        server.files["/m/gnbrepo.json"] = json.dumps(
+            {"url": "s.zip", "sha256": "0" * 64}
+        ).encode()
+        code, _, err = gnb(capsys, "config", "out", "-b", str(work / "app"), "--skip")
+        assert code == 2 and "not cached" in err
+        assert server.requests == []
+
+    def test_skip_uses_a_cached_remote_recipe_repository_without_the_network(
+        self, capsys, work, server
+    ):
+        import hashlib
+        import io
+        import json
+        import zipfile
+
+        from gnbuild.package import repos
+
+        recipe = (
+            'name = "lib"\n[versions.default]\nurl = "."\nentry = "BUILD.gn"\n'
+            '[versions."1.0.0"]\n'
+        )
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("l/lib/gnb.toml", recipe)
+        data = buffer.getvalue()
+        server.files["/m/snap.zip"] = data
+        server.files["/m/gnbrepo.json"] = json.dumps({
+            "url": "snap.zip", "sha256": hashlib.sha256(data).hexdigest(), "strip": 0,
+        }).encode()
+        root = write_project(
+            work / "app", "[versions.default.deps.lib]\n", repos=(server.url + "/m/",)
+        )
+        (root / "gnb.toml").write_text(
+            (root / "gnb.toml").read_text().replace("name = ", 'cache = ".gnb"\nname = ', 1)
+        )
+        assert repos.local_dirs([server.url + "/m/"], root, Cache.with_fallback(root / ".gnb"))
+        server.requests.clear()
+        code, _, err = gnb(capsys, "config", "out", "-b", str(root), "--skip")
+        assert code == 0, err
+        assert server.requests == []
 
     def test_proxy_also_applies_to_remote_recipe_repositories(self, capsys, work, server):
         import json

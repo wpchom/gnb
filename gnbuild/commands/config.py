@@ -69,11 +69,18 @@ class ConfigCommand(Command):
 
     def run(self, args: argparse.Namespace) -> None:
         settings = read_download_settings(args)
-        cache = tomlparse.load_project(args.projectdir).cache_root()
+        project = tomlparse.load_project(args.projectdir)
+        cache = project.cache_root()
+        # `--skip` is the offline path: resolve the repositories already on disk or already
+        # in the cache only, so a remote one never fetched stays an error
+        directories = (
+            Plan.fetch_repos(args.projectdir, cache, settings, fetch=False)
+            if args.skip else Plan.fetch_repos(args.projectdir, cache, settings)
+        )
         plan = Plan.create(
             args.projectdir, args.outdir, args.profile,
             configs=dict(args.configs), options=dict(args.options), cache=cache,
-            directories=Plan.fetch_repos(args.projectdir, cache, settings), settings=settings,
+            directories=directories, settings=settings,
         )
         # read before the write below replaces it: what the plan this one replaces
         # configured each package with

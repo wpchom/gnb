@@ -251,6 +251,18 @@ def test_the_license_of_the_recipe_is_in_the_plan_and_survives_a_round_trip(app,
     assert Plan.load(tmp_path / "out").packages["lib"].license == "MIT"
 
 
+def test_descriptions_are_recorded_in_the_plan_and_survive_a_round_trip(app, tmp_path):
+    project_file = app / "gnb.toml"
+    project_file.write_text('description = "the project"\n' + project_file.read_text())
+    recipe = app / "packages" / "l" / "lib" / "gnb.toml"
+    recipe.write_text(recipe.read_text().replace("[version", 'description = "the package"\n[version', 1))
+    plan = Plan.create(app, tmp_path / "out", cache=tmp_path / "c")
+    plan.write()
+    loaded = Plan.load(tmp_path / "out")
+    assert loaded.project.description == "the project"
+    assert loaded.packages["lib"].description == "the package"
+
+
 class TestPreviousVersions:
     @pytest.fixture
     def versions(self, app):
@@ -362,12 +374,13 @@ class TestWriteAndLoad:
         assert "schema" not in json.loads(path.read_text())
         assert Plan.load(path.parent).order == plan.order
 
-    def test_corrupt_file_is_never_overwritten(self, plan):
+    @pytest.mark.parametrize("text", ["{not json", "{}", '{"project": []}', '{"project": {"root": 1}}'])
+    def test_corrupt_or_foreign_file_is_never_overwritten(self, plan, text):
         path = plan.write()
-        path.write_text("{not json")
+        path.write_text(text)
         with pytest.raises(GnbError, match="invalid generated configuration"):
             plan.write()
-        assert path.read_text() == "{not json"
+        assert path.read_text() == text
 
     def test_symlink_is_refused(self, plan, tmp_path):
         plan.path.parent.mkdir()
@@ -459,10 +472,24 @@ def test_moving_a_source_rewrites_paths_by_component_not_by_prefix(written, move
         builddir="/out", entry=f"{root}/BUILD.gn", exports={},
         configs={"include_dirs": [written.format(root=root)]},
         options={"CONF": written.format(root=root)},
-        deps=[], scripts=[], license="",
+        deps=[], scripts=[f"{root}/tools.gni"], license="", description="",
     )
+    class Node:
+        pass
+
+    target = Node()
+    target.root = root
     node.move_source(Path(source))
     expected = moved.format(root=root, source=source)
     assert node.configs["include_dirs"] == [expected]
     assert node.options["CONF"] == expected
     assert node.entry == f"{source}/BUILD.gn"
+    assert node.scripts == [f"{source}/tools.gni"]
+    from gnbuild.plan.toolchain import Toolchain
+
+    chain = Toolchain(
+        "t", "cc", "c++", "ar", style=f"{root}/style.gni", sysroot=f"{root}/sys"
+    )
+    moved_chain = chain.moved_source(target, Path(source))
+    assert moved_chain.style == f"{source}/style.gni"
+    assert moved_chain.sysroot == f"{source}/sys"

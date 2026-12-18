@@ -132,18 +132,25 @@ class GNBackend(ExternalBackend):
             package_dir=directory,
         )
 
-    def _introspect_targets(self, name: str, node: PackageNode) -> Interface:
-        root = Path(node.entry).parent
-        listing = Path(node.builddir) / GN_IDE_JSON
+    @staticmethod
+    def read_ide_targets(name: str, builddir: str) -> dict:
+        """The `targets` table `gn gen --ide=json` wrote under `builddir`.
+        The file is read by both GN and prebuilt registrations; its errors name the
+        package."""
+        listing = Path(builddir) / GN_IDE_JSON
         if not listing.is_file():
             raise GnbError(
-                f"package {name!r}: gn wrote no {GN_IDE_JSON} in {node.builddir}; "
+                f"package {name!r}: gn wrote no {GN_IDE_JSON} in {builddir}; "
                 "run `gnb config` again"
             )
         try:
-            described = json.loads(listing.read_text(encoding="utf-8"))["targets"]
+            return json.loads(listing.read_text(encoding="utf-8"))["targets"]
         except (ValueError, KeyError) as error:
             raise GnbError(f"package {name!r}: unreadable {listing}: {error}") from error
+
+    def _introspect_targets(self, name: str, node: PackageNode) -> Interface:
+        root = Path(node.entry).parent
+        described = self.read_ide_targets(name, node.builddir)
         # Only this package's own targets. Its `gn gen` also sees the packages it depends
         # on — `gnb_package` puts their registrations on the graph — as forwarding groups
         # whose only requirements are another package's files; those are gnb's, not this

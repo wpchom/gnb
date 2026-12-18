@@ -18,7 +18,7 @@ import contextlib
 import os
 import subprocess
 import sys
-import time
+from pathlib import Path
 
 sys.dont_write_bytecode = True
 
@@ -60,38 +60,23 @@ def escape(path: str) -> str:
     return path.replace("\\", "\\\\").replace(" ", "\\ ").replace("#", "\\#").replace("$", "$$")
 
 
+def _file_lock(path: Path):
+    """The lock helper shipped beside this script (the same code gnb uses)."""
+    import importlib.util
+
+    helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "filelock.py")
+    spec = importlib.util.spec_from_file_location("gnb_filelock", helper)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.file_lock(path)
+
+
 @contextlib.contextmanager
 def build_lock(directory: str):
     """Serialize nested ninja runs for one package build directory."""
     os.makedirs(directory, exist_ok=True)
-    path = os.path.join(directory, ".gnb.lock")
-    with open(path, "a+b") as handle:
-        if os.name == "nt":
-            import msvcrt
-
-            if handle.seek(0, os.SEEK_END) == 0:
-                handle.write(b"\0")
-                handle.flush()
-            handle.seek(0)
-            while True:
-                try:
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    time.sleep(0.05)
-            try:
-                yield
-            finally:
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(handle, fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(handle, fcntl.LOCK_UN)
+    with _file_lock(Path(directory) / ".gnb.lock"):
+        yield
 
 
 def main() -> int:

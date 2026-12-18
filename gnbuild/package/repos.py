@@ -24,7 +24,9 @@ from .download import GIT_COMMIT_RE, SHA256_RE, DownloadSettings, GitDownloader
 class Repo:
     """One recipe repository."""
 
-    def local_dir(self, cache: Cache, settings: DownloadSettings) -> Path:
+    def local_dir(
+        self, cache: Cache, settings: DownloadSettings, *, fetch: bool = True
+    ) -> Path:
         """The local directory holding the repository's package recipes."""
         raise NotImplementedError
 
@@ -33,7 +35,9 @@ class Repo:
 class LocalRepo(Repo):
     path: Path
 
-    def local_dir(self, cache: Cache, settings: DownloadSettings) -> Path:
+    def local_dir(
+        self, cache: Cache, settings: DownloadSettings, *, fetch: bool = True
+    ) -> Path:
         log.debug(f"repository {self.path}: local, used in place")
         return self.path
 
@@ -92,7 +96,9 @@ class RemoteRepo(Repo):
         """Place the repository content at `dest`; return its identity (commit or sha256)."""
         raise NotImplementedError
 
-    def local_dir(self, cache: Cache, settings: DownloadSettings) -> Path:
+    def local_dir(
+        self, cache: Cache, settings: DownloadSettings, *, fetch: bool = True
+    ) -> Path:
         url = self.url
         # the primary cache's entry when it has the repository, else the fallback's
         root = cache.repo_dir(url)
@@ -109,6 +115,10 @@ class RemoteRepo(Repo):
                 _check_links(target, url)
                 log.debug(f"repository {url}: cached snapshot {head[:12]}")
                 return target
+            if not fetch:
+                raise GnbError(
+                    f"{url}: remote repository is not cached; run `gnb config` without `--skip`"
+                )
             cache.ensure()
             root.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix="snapshot.tmp-", dir=root) as temporary:
@@ -253,15 +263,17 @@ def parse_repo(value: str, base: Path) -> Repo:
 
 
 def local_dirs(
-    values: list[str], base: Path, cache: Cache, settings: DownloadSettings = DownloadSettings()
+    values: list[str], base: Path, cache: Cache, settings: DownloadSettings = DownloadSettings(),
+    *, fetch: bool = True,
 ) -> list[Path]:
-    """Resolve all recipe inputs once, retaining first-repository lookup order."""
+    """Resolve all recipe inputs once, retaining first-repository lookup order; with
+    `fetch=False` only what is already cached is used."""
     base = base.expanduser().resolve()
     repos = [parse_repo(value, base) for value in values]
     resolved: dict[Repo, Path] = {}
     for repo in repos:
         if repo not in resolved:
-            resolved[repo] = repo.local_dir(cache, settings)
+            resolved[repo] = repo.local_dir(cache, settings, fetch=fetch)
     return [resolved[repo] for repo in repos]
 
 

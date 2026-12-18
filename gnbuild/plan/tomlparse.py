@@ -247,7 +247,10 @@ def load_project(root: Path) -> Project:
     read from its [versions.default] table."""
     path = root / GNB_TOML
     if not path.exists():
-        return Project(root=root, name="", version="", repos=[], deps={})
+        # a project without a gnb.toml still has a name (its directory's, or the neutral
+        # "project" when the directory name is not a package name) and the default repos
+        name = root.name if utils.PACKAGE_NAME_RE.fullmatch(root.name or "") else "project"
+        return Project(root=root, name=name, version="", repos=["packages"], deps={})
     recipe = load_package(root)
     if recipe.kind != "source":
         raise GnbError(f"{path}: a project is built by GN itself; kind must be source")

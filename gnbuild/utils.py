@@ -220,6 +220,14 @@ def _stop_child(process: subprocess.Popen) -> None:
             process.kill()
 
 
+def file_lock(path: Path):
+    """Exclusive lock on `path`; see `backends.filelock.file_lock` (imported here lazily so
+    the module can also be used by the standalone runner without the `gnbuild` package)."""
+    from .backends.filelock import file_lock as lock
+
+    return lock(path)
+
+
 def run_command(
     command: list[str], where: str, *, env: dict | None = None, stream: bool | None = None
 ) -> str:
@@ -237,7 +245,9 @@ def run_command(
         try:
             options["stdout"] = sys.stderr.fileno()
         except (AttributeError, OSError, ValueError):
-            pass  # stderr is not a real file (e.g. captured by a test): inherit stdout
+            # stderr is not a real file (e.g. captured by a test): capture the child's
+            # output and forward it to our stderr, so stdout stays ours
+            options["stdout"] = options["stderr"] = subprocess.PIPE
     else:
         options["stdout"] = options["stderr"] = subprocess.PIPE
     try:
@@ -249,12 +259,44 @@ def run_command(
                 raise
     except OSError as error:
         raise GnbError(f"{where}: cannot run {command[0]}: {error}") from error
+    if stream and stdout is not None:
+        for text in (stdout, stderr):
+            if text:
+                log.stream().write(text)
     if process.returncode:
         detail = (
             "" if stream else (stderr or "").strip() or (stdout or "").strip()
         ) or f"exit status {process.returncode}"
         raise GnbError(f"{where}: {Path(command[0]).name} failed: {detail}")
     return "" if stream else stdout.strip()
+
+
+def dependency_order(names, edges) -> list:
+    """`names` in dependency-first order, following `edges(name)`; an explicit stack, so a
+    deep chain does not hit the interpreter's recursion limit. Raises ValueError with the
+    cycle chain when a cycle exists."""
+    order, complete = [], set()
+    for start in names:
+        if start in complete:
+            continue
+        active, stack = [start], [(start, iter(edges(start)))]
+        while stack:
+            name, children = stack[-1]
+            for child in children:
+                if child in active:
+                    chain = " -> ".join([*active[active.index(child):], child])
+                    raise ValueError(chain)
+                if child in complete:
+                    continue
+                active.append(child)
+                stack.append((child, iter(edges(child))))
+                break
+            else:
+                stack.pop()
+                active.pop()
+                complete.add(name)
+                order.append(name)
+    return order
 
 
 def map_strings(value, change):

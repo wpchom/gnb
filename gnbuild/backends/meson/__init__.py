@@ -131,9 +131,13 @@ class MesonBackend(ExternalBackend):
 
     def environment_matches(self, recorded) -> bool:
         """A directory's languages are the project's own; the plan predicts them all, so only
-        the recorded ones are compared."""
-        predicted = self.configure_environment()[0]
-        return all(predicted[lang] == exelist for lang, exelist in recorded[0].items())
+        the recorded ones are compared. The host machine words must match too: a different
+        target would otherwise keep its old cross information in the build directory."""
+        predicted_compilers, predicted_system, predicted_cpu = self.configure_environment()
+        compilers, recorded_system, recorded_cpu = recorded
+        return (recorded_system, recorded_cpu) == (predicted_system, predicted_cpu) and all(
+            predicted_compilers[lang] == exelist for lang, exelist in compilers.items()
+        )
 
     def cross_flags(self) -> list[str]:
         """What the profile's triple and the toolchain's sysroot add to every compile and link

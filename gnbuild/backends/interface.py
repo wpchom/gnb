@@ -74,37 +74,26 @@ class Interface:
         An explicit stack, so a chain of a thousand targets does not hit the recursion
         limit; a cycle is reported instead of hanging.
         """
+        from .. import utils
+
         prefix = f"{where}: " if where else ""
-        order: list[TargetInterface] = []
-        complete: set[str] = set()
         for start in self.exports:
-            if start in complete:
-                continue
             if start not in self.targets:
                 raise GnbError(f"{prefix}exports unknown component {start!r}")
-            active = [start]
-            stack = [(start, iter(self.targets[start].link_deps))]
-            while stack:
-                name, deps = stack[-1]
-                for dep in deps:
-                    if dep in active:
-                        chain = " -> ".join([*active[active.index(dep):], dep])
-                        raise GnbError(f"{prefix}component dependency cycle: {chain}")
-                    if dep in complete:
-                        continue
-                    if dep not in self.targets:
-                        raise GnbError(
-                            f"{prefix}component {name!r} requires unknown component {dep!r}"
-                        )
-                    active.append(dep)
-                    stack.append((dep, iter(self.targets[dep].link_deps)))
-                    break
-                else:
-                    stack.pop()
-                    active.pop()
-                    complete.add(name)
-                    order.append(self.targets[name])
-        return order
+
+        def deps(name: str) -> list[str]:
+            for dep in self.targets[name].link_deps:
+                if dep not in self.targets:
+                    raise GnbError(
+                        f"{prefix}component {name!r} requires unknown component {dep!r}"
+                    )
+            return self.targets[name].link_deps
+
+        try:
+            names = utils.dependency_order(self.exports, deps)
+        except ValueError as error:
+            raise GnbError(f"{prefix}component dependency cycle: {error}") from error
+        return [self.targets[name] for name in names]
 
 
 def safe_name(name: str) -> str:

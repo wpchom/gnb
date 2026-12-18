@@ -10,7 +10,6 @@ version); an entry is reused only when its url and hash match.
 import hashlib
 import os
 import tempfile
-import time
 import tomllib
 import urllib.request
 from collections.abc import Iterator
@@ -71,14 +70,19 @@ def read_marker(directory: Path) -> dict | None:
         return None
 
 
-def _complete(target: Path, fields: dict, where: str) -> bool:
+def _complete(target: Path, fields: dict, where: str, *, strict: bool = True) -> bool:
+    """Whether `target` holds the complete entry for `fields`; `strict` raises on a marker
+    that names another url/hash, else it is treated as absent (a fallback entry of another
+    project does not block a download into the primary cache)."""
     marker = read_marker(target)
     if marker is None:
         return False
     if any(marker.get(key) != fields[key] for key in ("url", "hash")):
-        raise GnbError(
-            f"{where}: cached package identity differs; delete {target} before replacing it"
-        )
+        if strict:
+            raise GnbError(
+                f"{where}: cached package identity differs; delete {target} before replacing it"
+            )
+        return False
     return True
 
 
@@ -91,37 +95,11 @@ def _entry_lock(root: Path, *, entry: Path) -> Iterator[None]:
     path = root / ".locks" / hashlib.sha256(str(entry).encode()).hexdigest()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        handle = open(path, "a+b")
     except OSError:  # an unwritable cache reports that when it fetches, not here
         yield
         return
-    with handle:
-        if os.name == "nt":
-            import msvcrt
-
-            if handle.seek(0, os.SEEK_END) == 0:
-                handle.write(b"\0")
-                handle.flush()
-            handle.seek(0)
-            while True:  # LK_LOCK gives up after 10 s; wait like flock does
-                try:
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    time.sleep(0.2)
-            try:
-                yield
-            finally:
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(handle, fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(handle, fcntl.LOCK_UN)
+    with utils.file_lock(path):
+        yield
 
 
 def fetch(
@@ -154,9 +132,10 @@ def fetch(
         return local
     if version in ("", ".", "..") or "\0" in version:
         raise GnbError(f"{where}: invalid cache-managed version {version!r}")
+    _check_cache_links(cache, name, target)
     if not _complete(target, fields, where):
         if cache.fallback is not None and _complete(
-            cache.fallback.package_dir(name, version), fields, where
+            cache.fallback.package_dir(name, version), fields, where, strict=False
         ):
             return cache.fallback.package_dir(name, version)
         if os.path.lexists(target):
@@ -183,6 +162,14 @@ def fetch(
     else:
         log.info(f"cached {where}")
     return target
+
+
+def _check_cache_links(cache: Cache, name: str, target: Path) -> None:
+    """Refuse a cache layout whose directories were replaced by symlinks: writing through
+    them would land outside the cache."""
+    for path in (cache.packages_dir, target.parent, cache.downloads_dir, cache.download_root(name)):
+        if path.is_symlink():
+            raise GnbError(f"unsafe cache symlink: {path}")
 
 
 def _install(kind, name, version, url, digest, fields, cache, target, settings) -> None:

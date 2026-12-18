@@ -160,8 +160,12 @@ def dependency_platforms(path: Path | str, where: str, value: object) -> tuple[s
     ):
         raise GnbError(f"{path}: {where} platform must be a string or a list of strings")
     for item in items:
-        os_name, _, cpu = item.partition("-")
-        if os_name not in platform_target.OSES or (cpu and cpu not in platform_target.CPUS):
+        os_name, separator, cpu = item.partition("-")
+        if (
+            os_name not in platform_target.OSES
+            or (separator and cpu not in platform_target.CPUS)
+            or (cpu and cpu not in platform_target.CPUS)
+        ):
             raise GnbError(
                 f"{path}: {where} platform {item!r} is not <os> or <os>-<cpu>; os is one of "
                 f"{', '.join(platform_target.OSES)} and cpu one of "
