@@ -2,7 +2,7 @@
 
 中文参考。英文参考是 `README.md`，随仓库与源码发行包提供。
 
-gnb 是一个基于 GN 与 Ninja 的包构建工具：把包的版本解析成构建计划、按各包自己声明的构建系统获取并配置每一个包、再把整体接成一个 Ninja 构建、最后构建工程本身。包可以由 GN、CMake 或 meson 构建，也可以完全不构建（预编译工具链与厂商库）。要求 Python >= 3.11，只用标准库。版本：0.1.8。
+gnb 是一个基于 GN 与 Ninja 的包构建工具：把包的版本解析成构建计划、按各包自己声明的构建系统获取并配置每一个包、再把整体接成一个 Ninja 构建、最后构建工程本身。包可以由 GN、CMake 或 meson 构建，也可以完全不构建（预编译工具链与厂商库）。要求 Python >= 3.11，只用标准库。版本：0.1.9。
 
 ## 环境要求
 
@@ -105,7 +105,7 @@ license = "MIT"                # 可选，仅记录
 entry = "BUILD.gn"             # 可选；缺省根 BUILD.gn
 
 [versions.default.deps.mylib]  # 工程使用的包
-version = "^1.2"               # semver 约束；"" = 最新稳定版
+version = "^1.2"               # semver 约束；"" = 配方默认 pin，否则最新稳定版
 options = { MYLIB_LEVEL = 2 }  # 包的 options；展开 ${project_dir}
 configs = { defines = ["FEATURE"] }
 platform = "linux"            # 仅对部分目标生效：<os>（其所有 cpu）、<os>-<cpu>，或二者的列表

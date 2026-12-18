@@ -2,7 +2,7 @@
 
 English reference. The Chinese reference is `README_CN.md`, included in this repository and the source distribution.
 
-gnb is a package build tool based on GN and Ninja: it resolves package versions into a build plan, fetches and configures each package with the build system it names, and wires the whole thing into one Ninja build that ends with your project. Packages may be built by GN, CMake or meson, or not built at all (prebuilt toolchains and vendor libraries). It requires Python >= 3.11 and the standard library only. Version: 0.1.8.
+gnb is a package build tool based on GN and Ninja: it resolves package versions into a build plan, fetches and configures each package with the build system it names, and wires the whole thing into one Ninja build that ends with your project. Packages may be built by GN, CMake or meson, or not built at all (prebuilt toolchains and vendor libraries). It requires Python >= 3.11 and the standard library only. Version: 0.1.9.
 
 ## Requirements
 
@@ -113,7 +113,7 @@ license = "MIT"                # optional, recorded
 entry = "BUILD.gn"             # optional; the root BUILD.gn when omitted
 
 [versions.default.deps.mylib]  # a package the project uses
-version = "^1.2"               # semver constraint; "" = newest stable
+version = "^1.2"               # semver constraint; "" = the recipe's default pin, else newest stable
 options = { MYLIB_LEVEL = 2 }  # package options; ${project_dir} expands
 configs = { defines = ["FEATURE"] }
 platform = "linux"            # only for some targets: <os> (every cpu of it), <os>-<cpu>, or a list
