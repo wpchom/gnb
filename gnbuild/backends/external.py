@@ -144,11 +144,7 @@ class ExternalBackend(BuildBackend):
             elif path.exists() or path.is_symlink():
                 path.unlink()
 
-    def render_registration(self, name: str, node: PackageNode) -> str:
-        """The registration `BUILD.gn`, rendered from the `.cps` the configure wrote —
-        the same file every consumer reads, so what GN links is what the interface says.
-        Each package the plan says this one depends on joins every group's `public_deps`,
-        so a consumer links the packages it was built against."""
+    def _interface(self, name: str) -> interface.Interface:
         path = self.package_dir(name) / cps.CPS_SUBDIR / f"{name}.cps"
         if not path.is_file():
             raise GnbError(
@@ -156,10 +152,25 @@ class ExternalBackend(BuildBackend):
             )
         if name not in self._cps:
             self._cps[name] = cps.read_cps(path, f"package {name!r}")
+        return self._cps[name]
+
+    def render_registration(self, name: str, node: PackageNode) -> str:
+        """The registration `BUILD.gn`, rendered from the `.cps` the configure wrote —
+        the same file every consumer reads, so what GN links is what the interface says.
+        Each package the plan says this one depends on joins every group's `public_deps`,
+        so a consumer links the packages it was built against."""
         return interface.render(
-            name, self._cps[name], self.outdir, f"package {name!r}",
+            name, self._interface(name), self.outdir, f"package {name!r}",
             (Path(node.builddir), backends.require_tool("ninja"), resources.runner()),
             packages=self._deps_closure(name, node),
+        )
+
+    def render_interface_registration(self, name: str, node: PackageNode) -> str:
+        """The interface-only registration `interfaces/<name>/BUILD.gn`, imported by a
+        package's own `gn gen`: configs and target groups, no build actions or outputs."""
+        return interface.render(
+            name, self._interface(name), self.outdir, f"package {name!r}",
+            packages=self._deps_closure(name, node), interface_only=True,
         )
 
     def _deps_closure(self, name: str, node: PackageNode) -> list[str]:

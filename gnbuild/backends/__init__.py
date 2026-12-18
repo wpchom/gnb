@@ -69,6 +69,10 @@ class BuildBackend(ABC):
     def render_registration(self, name: str, node: PackageNode) -> str:
         raise NotImplementedError
 
+    def render_interface_registration(self, name: str, node: PackageNode) -> str:
+        """The interface-only registration a package's own `gn gen` imports (no actions)."""
+        return self.render_registration(name, node)
+
     @abstractmethod
     def introspect(self, name: str, node: PackageNode) -> interface.Interface:
         """What a consumer needs to know about the package (asked of its build system,

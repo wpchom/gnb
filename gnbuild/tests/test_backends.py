@@ -1096,6 +1096,7 @@ class TestGNPackage:
         assert "build/packages/" not in link  # no other package's nested copies
         build(capsys, work / "out")
         assert program(work / "out") == "2"
+        assert not (work / "out" / "packages" / "mesh" / "build" / "packages").exists()
 
     def test_an_archive_absorbs_only_what_it_carries_itself(self, capsys, work):
         """A `complete_static_lib` merges its dependencies' objects; a plain archive does not.
@@ -1152,6 +1153,7 @@ class TestGNPackage:
         code, _, err = gnb(capsys, "build", "out", "-c")
         assert code == 0, err
         assert not (work / "out" / "packages" / "star").exists()
+        assert not (work / "out" / "interfaces" / "star").exists()
         build(capsys, work / "out")
         assert program(work / "out") == ""
 
@@ -1173,6 +1175,7 @@ class TestGNPackage:
         code, _, err = gnb(capsys, "build", "out", "-c")
         assert code == 0, err
         assert not (work / "out" / "packages" / "star").exists()
+        assert not (work / "out" / "interfaces" / "star").exists()
         assert (recipes / "l" / "lib" / "gnb.toml").is_file()
 
     def test_a_package_whose_source_is_gone_is_named(self, capsys, work):
@@ -1288,8 +1291,12 @@ class TestGNPackage:
         assert code == 0, err
         registered = (work / "out" / "packages" / "mid" / "BUILD.gn").read_text()
         assert 'config("base_public")' not in registered  # the dependency's, not mid's
+        interface = (work / "out" / "interfaces" / "mid" / "BUILD.gn").read_text()
+        assert "action(" not in interface and "outputs =" not in interface
+        assert 'config("base_public")' not in interface  # the dependency's, not mid's
         build(capsys, work / "out")
         assert program(work / "out") == "5"
+        assert not (work / "out" / "packages" / "mid" / "build" / "packages").exists()
 
     def test_editing_its_build_file_regenerates_the_graph_in_one_build(self, capsys, work):
         gnb(capsys, "config", "out", "-b", self.star_project(work))
@@ -1356,6 +1363,7 @@ class TestGNPackage:
         assert not (directory / "cps").exists()
         assert not (directory / "pkgconfig").exists()
         assert not (directory / "build").exists()
+        assert not (work / "out" / "interfaces" / "star").exists()
 
     def test_whole_config_names_differ_for_lib_names_that_used_to_collide(
         self, capsys, work

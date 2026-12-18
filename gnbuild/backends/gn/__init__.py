@@ -54,7 +54,8 @@ class GNBackend(ExternalBackend):
         )
 
     def dotfile_text(
-        self, name: str, version: str, root: str, configs: dict, options: dict
+        self, name: str, version: str, root: str, configs: dict, options: dict,
+        *, package_dir: str = "",
     ) -> str:
         """A `.gn` file: the toolchain and the compile configs as default_args, then
         the options.
@@ -65,13 +66,15 @@ class GNBackend(ExternalBackend):
         root, configs and options differ."""
         profile = self.plan.profile
         toolchain = profile.toolchain
+        output_dir = utils.posix(utils.gn_label_path(self.outdir))
         args = {
             "gnb_project_name": name,
             "gnb_project_version": version,
             "gnb_project_profile": profile.name,
             "gnb_project_dir": utils.posix(root),
-            "gnb_output_dir": utils.posix(utils.gn_label_path(self.outdir)),
+            "gnb_output_dir": output_dir,
             "gnb_builtin_dir": utils.posix(utils.gn_label_path(resources.templates())),
+            "gnb_package_dir": package_dir,
             "gnb_target_os": profile.target.os,
             "gnb_target_cpu": profile.target.cpu,
             "gnb_target_triple": profile.target.triple,
@@ -122,8 +125,11 @@ class GNBackend(ExternalBackend):
     def package_dotfile_text(self, name: str, node: PackageNode) -> str:
         """One package's own `.gn`: its own options only (the project's are the project's)."""
         root = Path(node.entry).parent
+        output = utils.posix(utils.gn_label_path(self.outdir))
+        directory = f"{output}/packages" if node.is_project else f"{output}/interfaces"
         return self.dotfile_text(
             name, node.version, str(root), node.configs, node.options,
+            package_dir=directory,
         )
 
     def _introspect_targets(self, name: str, node: PackageNode) -> Interface:

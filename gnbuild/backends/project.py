@@ -136,15 +136,24 @@ class OutputDir:
             else:
                 os.environ["PATH"] = saved
 
-    def _register(self, name: str, node: PackageNode, backend: BuildBackend) -> bool:
-        """Write the package's `BUILD.gn` if it changed; True when it did."""
-        path = backend.package_dir(name) / "BUILD.gn"
-        text = backend.render_registration(name, node)
+    def _write_build_gn(self, path: Path, text: str) -> bool:
         if path.is_file() and path.read_text(encoding="utf-8") == text:
             return False
         path.parent.mkdir(parents=True, exist_ok=True)
         utils.atomic_write(path, text)
         return True
+
+    def _register(self, name: str, node: PackageNode, backend: BuildBackend) -> bool:
+        """Write the package's full `packages/<name>/BUILD.gn` and interface-only
+        `interfaces/<name>/BUILD.gn` if changed; True when either did."""
+        changed = False
+        full = backend.package_dir(name) / "BUILD.gn"
+        changed |= self._write_build_gn(full, backend.render_registration(name, node))
+        interface = self.gn.outdir / "interfaces" / name / "BUILD.gn"
+        changed |= self._write_build_gn(
+            interface, backend.render_interface_registration(name, node)
+        )
+        return changed
 
     def _write_cps(self, name: str, node: PackageNode, backend: BuildBackend) -> None:
         """The `.cps` of a package Python writes after configure (cmake's configure writes
@@ -189,27 +198,39 @@ class OutputDir:
         `write_package_info` writes) is touched: the output directory may be the project
         directory itself, whose `packages/` then also holds the recipes."""
         directory = self.gn.outdir / "packages"
-        if not directory.is_dir():
+        if directory.is_dir():
+            for path in directory.iterdir():
+                if not (path / "info.gni").is_file():
+                    continue
+                node = self.plan.packages.get(path.name)
+                if node is not None and node.kind != "binary":
+                    continue
+                try:
+                    if node is None:
+                        utils.remove_tree(path)
+                        continue
+                    for child in path.iterdir():
+                        if child.name == "info.gni":
+                            continue
+                        if child.is_dir() and not child.is_symlink():
+                            utils.remove_tree(child)
+                        else:
+                            child.unlink()
+                except OSError as error:
+                    raise GnbError(f"cannot remove stale registration {path}: {error}") from error
+        interfaces = self.gn.outdir / "interfaces"
+        if not interfaces.is_dir():
             return
-        for path in directory.iterdir():
-            if not (path / "info.gni").is_file():
+        for path in interfaces.iterdir():
+            if not (path / "BUILD.gn").is_file():
                 continue
             node = self.plan.packages.get(path.name)
-            if node is not None and node.kind != "binary":
+            if node is not None and not node.is_project and node.kind != "binary":
                 continue
             try:
-                if node is None:
-                    utils.remove_tree(path)
-                    continue
-                for child in path.iterdir():
-                    if child.name == "info.gni":
-                        continue
-                    if child.is_dir() and not child.is_symlink():
-                        utils.remove_tree(child)
-                    else:
-                        child.unlink()
+                utils.remove_tree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
             except OSError as error:
-                raise GnbError(f"cannot remove stale registration {path}: {error}") from error
+                raise GnbError(f"cannot remove stale interface {path}: {error}") from error
 
     @_uses_tools
     def configure(self) -> None:

@@ -5,6 +5,10 @@
 # with one group per exported target plus a "default" group of all of them (gnb writes it;
 # a package does not declare its own).
 #
+# The project's `gn gen` finds the full registrations under `packages/`; a package's own
+# `gn gen` finds the interface-only ones under `interfaces/` (`gnb_package_dir` in the
+# dotfile), so a package never claims another package's files under its own build directory.
+#
 #   gnb_package("mylib") {}                    # everything the package exports
 #   gnb_package("mylib") { deps = [ "a" ] }    # only the exported target "a"
 #   gnb_package("mylib") {
@@ -25,15 +29,15 @@ template("gnb_package") {
   _configs = []
   if (defined(invoker.deps)) {
     foreach(_dep, invoker.deps) {
-      _targets += [ "${gnb_output_dir}/packages/${target_name}:${_dep}" ]
+      _targets += [ "${gnb_package_dir}/${target_name}:${_dep}" ]
     }
   } else {
-    _targets = [ "${gnb_output_dir}/packages/${target_name}:default" ]
+    _targets = [ "${gnb_package_dir}/${target_name}:default" ]
   }
 
   if (defined(invoker.configs)) {
     foreach(_config, invoker.configs) {
-      _configs += [ "${gnb_output_dir}/packages/${target_name}:${_config}" ]
+      _configs += [ "${gnb_package_dir}/${target_name}:${_config}" ]
     }
   }
 

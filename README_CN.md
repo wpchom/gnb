@@ -36,7 +36,7 @@ gnb package list|fetch|clean|remove ... [-b DIR]      # 别名: p
 
 ## 构建如何接线
 
-工程本身永远由 GN 构建。每个包由其配方 `entry` 选择的后端处理，且每个包都是黑盒、在 `packages/<name>/build/` 下有自己的构建目录。每个目标一个 GN action 运行该包自己的 ninja；其 depfile 记录该包构建读入的一切，改包内源码即触发重建。包间接口以 CPS 文件（`.cps`，标准包描述格式）传递：包自己的后端写出使用它所需的一切（头文件目录、宏定义、flags、库），`gnb config` 在写消费者 `BUILD.gn` 看到的注册文件时把链接闭包折叠在一起。
+工程本身永远由 GN 构建。每个包由其配方 `entry` 选择的后端处理，且每个包都是黑盒、在 `packages/<name>/build/` 下有自己的构建目录。每个目标一个 GN action 运行该包自己的 ninja；其 depfile 记录该包构建读入的一切，改包内源码即触发重建。包的构建目录只对应它自己：注册文件对其他包的文件一律用绝对路径；工程使用 `packages/<name>/` 下的完整注册，包自己的 `gn gen` 通过 `gnb_package_dir` 使用 `interfaces/<name>/` 下的纯接口注册，所以不会在 `packages/<name>/build/` 下再生成 `packages/`。包间接口以 CPS 文件（`.cps`，标准包描述格式）传递：包自己的后端写出使用它所需的一切（头文件目录、宏定义、flags、库），`gnb config` 在写消费者 `BUILD.gn` 看到的注册文件时把链接闭包折叠在一起。
 
 `gnb_package("mylib") { ... }`（来自每个 `BUILD.gn` 无需 import 即可使用的 `package.gni` 模板）对应一个导出库，或包导出全部目标的 `default` 组：
 
@@ -232,7 +232,8 @@ sysroot = "arm-none-eabi"   # 可选
   .gn  args.gn  build.json          # GN dotfile（gnb 写）、GN 的 args.gn、计划
   build.ninja  toolchain.ninja  obj/ ...
   packages/<name>/info.gni           # GN 模板所需：该包的信息（源目录、配方目录、选项）
-  packages/<name>/BUILD.gn          # 一个包在 GN 构建中的注册
+  packages/<name>/BUILD.gn          # 完整注册（工程图：action + 输出）
+  interfaces/<name>/BUILD.gn        # 仅接口注册（包的 gn gen 导入）
   packages/<name>/build/.gn         # GN 包自己构建的 .gn
   packages/<name>/build/            # 该包自己的构建目录
   packages/<name>/cps/              # 该包的 CPS 文件（其接口）

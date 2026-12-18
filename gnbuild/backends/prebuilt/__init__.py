@@ -104,8 +104,11 @@ class PrebuiltBackend(ExternalBackend):
         if not registered.is_file() or registered.read_text(encoding="utf-8") != text:
             utils.atomic_write(registered, text)
         dotfile = Path(node.builddir) / PACKAGE_DOTFILE
+        output = utils.posix(utils.gn_label_path(self.outdir))
+        directory = f"{output}/packages" if node.is_project else f"{output}/interfaces"
         utils.atomic_write(dotfile, self._gn_backend.dotfile_text(
             name, node.version, str(root), node.configs, node.options,
+            package_dir=directory,
         ))
         self._gn_backend._gn(
             ["gen", str(node.builddir), "--ide=json"], root, dotfile, f"package {name!r}: gn gen",
@@ -113,6 +116,9 @@ class PrebuiltBackend(ExternalBackend):
         self._generated.add(name)
 
     def render_registration(self, name: str, node: PackageNode) -> str:
+        return self._text(name, node)
+
+    def render_interface_registration(self, name: str, node: PackageNode) -> str:
         return self._text(name, node)
 
     def _introspect_targets(self, name: str, node: PackageNode) -> Interface:

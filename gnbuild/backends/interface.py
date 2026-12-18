@@ -161,15 +161,16 @@ def _check_names(closure: list[TargetInterface], where: str) -> None:
             raise GnbError(f"{where}: {name!r} is not usable as a GN target name")
 
 
-def _lib_entries(target: TargetInterface, outdir: Path) -> list[str]:
-    """The config's `libs`: the target's own file as a path from the build directory, then the
-    entries its build system asks for (files, or names GN links as `-l<name>`).
+def _lib_entries(target: TargetInterface) -> list[str]:
+    """The config's `libs`: the target's own file and the entries its build system asks for
+    (files, or names GN links as `-l<name>`).
 
-    Every file under the output directory is written as `$root_build_dir/<rel>`, like the
-    action's outputs, so the action the file comes from is found by its declared path.
+    Files are always named by their absolute path: a registration is also imported into a
+    dependent package's own `gn gen`, where `$root_build_dir` is that package's nested build
+    directory rather than the project's output directory.
     """
-    entries = [_path_literal(target.artifact, outdir)] if target.artifact else []
-    return entries + [_path_literal(item, outdir) for item in target.libs]
+    entries = [_path_literal(target.artifact)] if target.artifact else []
+    return entries + [_path_literal(item) for item in target.libs]
 
 
 def _posix_entries(key: str, values: list[str]) -> list[str]:
@@ -179,16 +180,13 @@ def _posix_entries(key: str, values: list[str]) -> list[str]:
     ]
 
 
-def _path_literal(artifact: str, outdir: Path) -> str:
-    rel = _relative(artifact, outdir)
-    return gntext.under("root_build_dir", rel) if rel else gntext.string(
-        artifact.replace("\\", "/")
-    )
+def _path_literal(artifact: str) -> str:
+    return gntext.string(artifact.replace("\\", "/"))
 
 
 def _target_lines(
     interface: Interface, closure: list[TargetInterface], outdir: Path,
-    waits: dict[str, list[str]], packages: list[str],
+    waits: dict[str, list[str]], packages: list[str], *, build_actions: bool = True,
 ) -> list[str]:
     """A config and a group per target, and `default`; a group waits for its own actions.
 
@@ -201,7 +199,7 @@ def _target_lines(
     """
     lines: list[str] = []
     for target in closure:
-        libs = _lib_entries(target, outdir)
+        libs = _lib_entries(target)
         lines.append(f'config("{target.name}{PUBLIC_SUFFIX}") {{')
         if libs:
             lines.append(f"  libs = [ {', '.join(libs)} ]")
@@ -214,7 +212,8 @@ def _target_lines(
         lines.append(f"  public_configs = [ \":{target.name}{PUBLIC_SUFFIX}\" ]")
         deps = [f'":{dep}"' for dep in target.link_deps]
         deps += [f'"{gnb_package(dep)}"' for dep in packages]
-        deps += [f'":{action}"' for action in waits.get(target.name, [])]
+        if build_actions:
+            deps += [f'":{action}"' for action in waits.get(target.name, [])]
         if deps:
             lines.append(f"  public_deps = [ {', '.join(deps)} ]")
         lines += ["}", ""]
@@ -226,7 +225,7 @@ def _target_lines(
 
 def gnb_package(name: str) -> str:
     """The GN label of another package's registration: its `default` group."""
-    return f"${{gnb_output_dir}}/packages/{name}:{DEFAULT_TARGET}"
+    return f"${{gnb_package_dir}}/{name}:{DEFAULT_TARGET}"
 
 
 def _action_lines(
@@ -239,6 +238,9 @@ def _action_lines(
     library, not its siblings. The actions share the package's nested build directory, so
     `runner.py` serializes their ninja runs with a lock. A file two targets name is an output
     of the first action that declares it; a group that lists it waits for that action.
+
+    These actions are only rendered into the project's full registration; a package's own
+    graph imports the interface-only registration (`build=None`), which declares no output.
     """
     build_dir, ninja, runner = build
     build_rel = Path(os.path.relpath(build_dir, outdir)).as_posix()
@@ -266,17 +268,10 @@ def _action_lines(
         outputs = [gntext.under("root_build_dir", f"{build_rel}/{rel}") for rel in own]
         depfile = gntext.under("root_build_dir", f"{gen_rel}/{target.name}.d")
         targets = [gntext.string(rel) for rel in own]
-        # An importing package's `gn gen` has this registration's outputs under *its* build
-        # directory; the runner links the one real file to each such place.
-        links: list[str] = []
-        for rel, declared in zip(own, outputs):
-            source = gntext.string((Path(build_dir) / rel).as_posix())
-            links += [gntext.string("--link"), source, f"rebase_path({declared}, root_build_dir)"]
         args = [
             gntext.string("--depfile"), f"rebase_path({depfile}, root_build_dir)",
             gntext.string("--output"), f"rebase_path({outputs[0]}, root_build_dir)",
             gntext.string("--dir"), build_literal,
-            *links,
             gntext.string("--ninja"), ninja_literal, gntext.string("--targets"), *targets,
             gntext.string("--"), ninja_literal, gntext.string("-C"), build_literal, *targets,
         ]
@@ -296,7 +291,7 @@ def _action_lines(
 
 def render(
     package: str, interface: Interface, outdir: Path, where: str, build: BuildFiles | None = None,
-    packages: list[str] | None = None,
+    packages: list[str] | None = None, *, interface_only: bool = False,
 ) -> str:
     """The registration `BUILD.gn` of a package: configs, a group per target, and `default`.
 
@@ -306,13 +301,18 @@ def render(
     (system or imported ones) are only linked, and `build=None` describes a package whose
     libraries already exist (prebuilt). A target can be several files (a GN `source_set` is
     its object files), so every one of them is an output and a target of the action.
+    `interface_only` renders the registration a package's own `gn gen` imports: the same
+    configs and groups, with no actions, outputs, or waitee edges.
     """
     closure = interface.closure(where)
     _check_names(closure, where)
     lines = ["# Generated by gnb config; do not edit.", ""]
     waits: dict[str, list[str]] = {}
-    if build:
+    if build and not interface_only:
         actions, waits = _action_lines(closure, build, outdir)
         lines += actions
-    lines += _target_lines(interface, closure, outdir, waits, packages or [])
+    lines += _target_lines(
+        interface, closure, outdir, waits, packages or [], build_actions=build is not None
+        and not interface_only,
+    )
     return "\n".join(lines)

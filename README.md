@@ -36,7 +36,7 @@ Errors are printed as `gnb: error: <message>` on stderr with exit code 2; Ctrl+C
 
 ## How a build is wired
 
-The project itself is always built by GN. Each package is handled by the backend its recipe `entry` selects, and every package is a black box with a build directory of its own under `packages/<name>/build/`. One GN action per target runs that package's own ninja; its depfile lists everything the package's build read, so editing a package source rebuilds it. Package interfaces travel as CPS files (`.cps`), the standard package description: the package's own backend writes what using it needs (include directories, defines, flags, libraries), and `gnb config` folds the linked closure together when it writes the registration a consumer's `BUILD.gn` sees.
+The project itself is always built by GN. Each package is handled by the backend its recipe `entry` selects, and every package is a black box with a build directory of its own under `packages/<name>/build/`. One GN action per target runs that package's own ninja; its depfile lists everything the package's build read, so editing a package source rebuilds it. A package's own build directory answers only for that package: its generated registration files name other packages' files by absolute path, and the project's full registrations live under `packages/<name>/` while package `gn gen` imports interface-only ones under `interfaces/<name>/` (`gnb_package_dir`), so no `packages/` tree appears inside `packages/<name>/build/`. Package interfaces travel as CPS files (`.cps`), the standard package description: the package's own backend writes what using it needs (include directories, defines, flags, libraries), and `gnb config` folds the linked closure together when it writes the registration a consumer's `BUILD.gn` sees.
 
 `gnb_package("mylib") { ... }` (from the `package.gni` template every `BUILD.gn` can use without importing anything) is one exported library, or the `default` group of everything the package exports:
 
@@ -239,7 +239,8 @@ The `gcc` style serves GCC, clang and Emscripten. `--whole-archive` … `--no-wh
   .gn  args.gn  build.json          # GN dotfile (written by gnb), GN's args.gn, the plan
   build.ninja  toolchain.ninja  obj/ ...
   packages/<name>/info.gni           # what the GN templates ask about one package
-  packages/<name>/BUILD.gn          # registration of one package with the GN build
+  packages/<name>/BUILD.gn          # full registration (project graph: action + outputs)
+  interfaces/<name>/BUILD.gn        # interface-only registration (imported by packages' gn gen)
   packages/<name>/build/.gn         # the .gn of a GN package's own build
   packages/<name>/build/            # the package's own build directory
   packages/<name>/cps/              # the package's CPS files (its interface)
