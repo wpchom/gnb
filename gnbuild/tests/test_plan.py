@@ -255,7 +255,9 @@ def test_descriptions_are_recorded_in_the_plan_and_survive_a_round_trip(app, tmp
     project_file = app / "gnb.toml"
     project_file.write_text('description = "the project"\n' + project_file.read_text())
     recipe = app / "packages" / "l" / "lib" / "gnb.toml"
-    recipe.write_text(recipe.read_text().replace("[version", 'description = "the package"\n[version', 1))
+    recipe.write_text(
+        recipe.read_text().replace("[version", 'description = "the package"\n[version', 1)
+    )
     plan = Plan.create(app, tmp_path / "out", cache=tmp_path / "c")
     plan.write()
     loaded = Plan.load(tmp_path / "out")
@@ -374,7 +376,9 @@ class TestWriteAndLoad:
         assert "schema" not in json.loads(path.read_text())
         assert Plan.load(path.parent).order == plan.order
 
-    @pytest.mark.parametrize("text", ["{not json", "{}", '{"project": []}', '{"project": {"root": 1}}'])
+    @pytest.mark.parametrize(
+        "text", ["{not json", "{}", '{"project": []}', '{"project": {"root": 1}}']
+    )
     def test_corrupt_or_foreign_file_is_never_overwritten(self, plan, text):
         path = plan.write()
         path.write_text(text)
@@ -474,6 +478,7 @@ def test_moving_a_source_rewrites_paths_by_component_not_by_prefix(written, move
         options={"CONF": written.format(root=root)},
         deps=[], scripts=[f"{root}/tools.gni"], license="", description="",
     )
+
     class Node:
         pass
 

@@ -208,7 +208,7 @@ class Archive:
                     except OSError:
                         # Windows without symlink privilege: materialise the target instead
                         target = dest / self._resolve_link(out, link)
-                        if target.is_file():
+                        if target.is_file() or target.is_symlink() and target.resolve().is_file():
                             shutil.copyfile(target, path)
                         else:
                             raise
@@ -283,8 +283,11 @@ def extract(archive: Path, dest: Path, strip: int | None = None) -> None:
             if not bsdtar:
                 raise GnbError(f"cannot extract {archive}: extracting .{ext} requires bsdtar")
             # Convert without extracting, then apply the same member/link validation.
+            # the conversion goes next to the output, not beside the archive: the
+            # archive's directory may be read-only (a frozen cache, a read-only mount)
+            dest.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(
-                prefix="archive.tmp-", dir=archive.parent
+                prefix="archive.tmp-", dir=dest.parent
             ) as temporary:
                 converted = Path(temporary) / "snapshot.tar"
                 utils.run_command(

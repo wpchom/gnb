@@ -780,7 +780,6 @@ class TestCrossCompile:
         assert not marker.exists()
 
 
-
 def probe_project(work, monkeypatch):
     """A CMake package that looks for a library and a pkg-config module, both of which exist
     only on the host: the library in `work/hostlib`, the module via PKG_CONFIG_PATH."""
@@ -1390,31 +1389,40 @@ class TestGNPackage:
                 'config("pub") { include_dirs = [ "include" ] }\n'
                 'static_library("a-b") { sources = [ "a-b.c" ] public_configs = [ ":pub" ] }\n'
                 'static_library("a_b") { sources = [ "a_b.c" ] public_configs = [ ":pub" ] }\n'
+                'static_library("c.d") { sources = [ "c.d.c" ] public_configs = [ ":pub" ] }\n'
+                'static_library("c+d") { sources = [ "c+d.c" ] public_configs = [ ":pub" ] }\n'
             ),
-            "include/star.h": "int f1(void); int f2(void);\n",
+            "include/star.h": "int f1(void); int f2(void); int f3(void); int f4(void);\n",
             "a-b.c": '#include <stdio.h>\n'
                      '__attribute__((constructor)) static void r1(void) { puts("r1"); }\n'
                      "int f1(void) { return 1; }\n",
             "a_b.c": '#include <stdio.h>\n'
                      '__attribute__((constructor)) static void r2(void) { puts("r2"); }\n'
                      "int f2(void) { return 2; }\n",
+            "c.d.c": '#include <stdio.h>\n'
+                     '__attribute__((constructor)) static void r3(void) { puts("r3"); }\n'
+                     "int f3(void) { return 3; }\n",
+            "c+d.c": '#include <stdio.h>\n'
+                     '__attribute__((constructor)) static void r4(void) { puts("r4"); }\n'
+                     "int f4(void) { return 4; }\n",
         })
         write_recipe(root / "packages", "star", {"1.0.0": ""},
                      url=str(root / "third_party" / "star"),
-                     extra='[versions.default.exports]\nlibs = ["a-b", "a_b"]\n')
+                     extra='[versions.default.exports]\nlibs = ["a-b", "a_b", "c.d", "c+d"]\n')
         write_files(root, {
             "main.c": '#include <stdio.h>\n#include "star.h"\n'
-                      'int main(void) { printf("%d\\n", f1() + f2()); return 0; }\n',
+                      'int main(void) { printf("%d\\n", f1() + f2() + f3() + f4()); return 0; }\n',
             "BUILD.gn": (
                 'gnb_package("star") {}\n'
-                'gnb_whole_config("whole") { libs = [ "star:a-b", "star:a_b" ] }\n'
+                'gnb_whole_config("whole") { libs = [ "star:a-b", "star:a_b", "star:c.d", '
+                '"star:c+d" ] }\n'
                 'executable("app") { sources = [ "main.c" ] deps = [ ":star" ] '
                 'configs += [ ":whole" ] }\n'
             ),
         })
         assert gnb(capsys, "config", "out", "-b", root)[0] == 0
         build(capsys, work / "out")
-        assert program(work / "out") == "r1\nr2\n3"
+        assert program(work / "out") == "r1\nr2\nr3\nr4\n10"
 
     def test_gnb_keeps_an_absolute_script_path(self, capsys, work):
         project = TestPackageGni().project(work)

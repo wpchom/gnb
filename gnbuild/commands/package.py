@@ -87,7 +87,8 @@ class PackageFetchCommand(_PackageAction):
     def add_args(self, parser: argparse.ArgumentParser) -> None:
         super().add_args(parser)
         parser.add_argument(
-            "version", nargs="?", default="", help="version constraint (default: newest)"
+            "version", nargs="?", default="",
+            help="version constraint (default: the recipe's default pin, else newest)"
         )
         parser.add_argument(
             "--repos", action="append", default=[], metavar="DIR_OR_URL",

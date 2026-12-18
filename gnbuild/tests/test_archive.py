@@ -1,5 +1,6 @@
 import io
 import os
+import shutil
 import subprocess
 import tarfile
 import zipfile
@@ -235,6 +236,21 @@ def test_a_safe_internal_symlink_falls_back_to_a_copy_when_the_os_refuses_it(tmp
     assert (tmp_path / "out" / "l").read_text() == "1"
 
 
+def test_a_symlink_to_a_symlink_falls_back_to_a_copy_when_the_os_refuses_it(
+    tmp_path, monkeypatch
+):
+    archive = make_tar(tmp_path / "a.tar", [
+        ("t/", "dir"), ("t/f", "file", "1"), ("t/l1", "sym", "f"), ("t/l2", "sym", "l1"),
+    ])
+
+    def no_symlink(*args, **kwargs):
+        raise OSError("symlink privilege not held")
+
+    monkeypatch.setattr(os, "symlink", no_symlink)
+    archives.extract(archive, tmp_path / "out")
+    assert (tmp_path / "out" / "l2").read_text() == "1"
+
+
 def test_a_safe_internal_hard_link_falls_back_to_a_copy_when_the_os_refuses_it(
     tmp_path, monkeypatch
 ):
@@ -372,6 +388,20 @@ class TestBsdtar:
         before = sorted(p.name for p in tmp_path.iterdir())
         archives.extract(archive, tmp_path / "out")
         assert sorted(p.name for p in tmp_path.iterdir()) == sorted([*before, "out"])
+
+    def test_a_read_only_archive_directory_still_extracts(self, tmp_path):
+        self.source(tmp_path)
+        archive = self.bsdtar(tmp_path, "a.7z", "--format", "7zip")
+        source = tmp_path / "ro"
+        source.mkdir()
+        frozen = source / "a.7z"
+        shutil.move(str(archive), frozen)
+        source.chmod(0o555)
+        try:
+            archives.extract(frozen, tmp_path / "out")
+        finally:
+            source.chmod(0o755)
+        assert (tmp_path / "out" / "sub" / "f.txt").read_text() == "hi"
 
     def test_unsafe_members_are_still_refused(self, tmp_path):
         make_tar(tmp_path / "evil.tar", [("ok", "file", "1"), ("../escape", "file", "x")])
