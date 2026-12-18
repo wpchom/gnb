@@ -236,8 +236,8 @@ sysroot = "arm-none-eabi"   # 可选
   interfaces/<name>/BUILD.gn        # 仅接口注册（包的 gn gen 导入）
   packages/<name>/build/.gn         # GN 包自己构建的 .gn
   packages/<name>/build/            # 该包自己的构建目录
+  packages/<name>/build/gen/        # 该包各 GN action 的 depfile 及 GN 生成文件
   packages/<name>/cps/              # 该包的 CPS 文件（其接口）
-  packages/<name>/gen/              # 该包各 GN action 的 depfile
 
 ~/.gnb/ （或 `cache` 指定的目录）   # 包缓存，config 时固定
   downloads/<pkg>/<version>/<sha256>.<ext>   # 下载的归档（下载中为 .part）

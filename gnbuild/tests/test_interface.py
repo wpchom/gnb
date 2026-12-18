@@ -219,8 +219,8 @@ def test_the_full_registration_declares_actions_and_names_files_by_absolute_path
     `$root_build_dir`), while the files consumers link are the project's output files by
     absolute path, so the same registration works when imported from a package's own graph."""
     rendered = text(Interface({"a": target("a")}, ["a"]))
-    assert 'depfile = "$root_build_dir/packages/p/gen/a.d"' in rendered
-    assert 'rebase_path("$root_build_dir/packages/p/gen/a.d", root_build_dir)' in rendered
+    assert 'depfile = "$root_build_dir/packages/p/build/gen/a.d"' in rendered
+    assert 'rebase_path("$root_build_dir/packages/p/build/gen/a.d", root_build_dir)' in rendered
     assert 'outputs = [ "$root_build_dir/packages/p/build/liba.a" ]' in rendered
     assert '"-C",\n    "/o/packages/p/build",\n    "liba.a",' in rendered
     assert 'libs = [ "/o/packages/p/build/liba.a" ]' in rendered

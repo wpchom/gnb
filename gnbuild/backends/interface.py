@@ -244,7 +244,7 @@ def _action_lines(
     """
     build_dir, ninja, runner = build
     build_rel = Path(os.path.relpath(build_dir, outdir)).as_posix()
-    gen_rel = Path(os.path.relpath(build_dir.parent / "gen", outdir)).as_posix()
+    gen_rel = Path(os.path.relpath(build_dir / "gen", outdir)).as_posix()
     ninja_literal = gntext.string(ninja)
     build_literal = gntext.string(str(build_dir).replace("\\", "/"))
     owner: dict[str, str] = {}  # file -> the target whose action declares it

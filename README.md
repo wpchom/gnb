@@ -243,8 +243,8 @@ The `gcc` style serves GCC, clang and Emscripten. `--whole-archive` … `--no-wh
   interfaces/<name>/BUILD.gn        # interface-only registration (imported by packages' gn gen)
   packages/<name>/build/.gn         # the .gn of a GN package's own build
   packages/<name>/build/            # the package's own build directory
+  packages/<name>/build/gen/        # the depfiles of its GN actions and GN-generated files
   packages/<name>/cps/              # the package's CPS files (its interface)
-  packages/<name>/gen/              # the depfiles of that package's GN actions
 
 ~/.gnb/  (or the directory `cache` names)   # the package cache, fixed at config time
   downloads/<pkg>/<version>/<sha256>.<ext>   # downloaded archives (.part while downloading)
