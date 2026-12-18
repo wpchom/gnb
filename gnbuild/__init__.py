@@ -10,7 +10,7 @@ sys.dont_write_bytecode = True
 
 from . import log  # noqa: E402
 
-__version__ = "0.1.7"
+__version__ = "0.1.8"
 
 
 class GnbError(Exception):
