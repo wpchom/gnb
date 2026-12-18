@@ -48,7 +48,7 @@ class GNBackend(ExternalBackend):
         root = Path(node.entry).parent
         dotfile = Path(node.builddir) / PACKAGE_DOTFILE
         dotfile.parent.mkdir(parents=True, exist_ok=True)
-        utils.atomic_write(dotfile, self.package_dotfile_text(node))
+        utils.atomic_write(dotfile, self.package_dotfile_text(name, node))
         self._gn(
             ["gen", str(node.builddir), "--ide=json"], root, dotfile, f"package {name!r}: gn gen",
         )
@@ -70,8 +70,8 @@ class GNBackend(ExternalBackend):
             "gnb_project_version": version,
             "gnb_project_profile": profile.name,
             "gnb_project_dir": utils.posix(root),
-            "gnb_output_dir": utils.posix(self.outdir),
-            "gnb_builtin_dir": utils.posix(resources.templates()),
+            "gnb_output_dir": utils.posix(utils.gn_label_path(self.outdir)),
+            "gnb_builtin_dir": utils.posix(utils.gn_label_path(resources.templates())),
             "gnb_target_os": profile.target.os,
             "gnb_target_cpu": profile.target.cpu,
             "gnb_target_triple": profile.target.triple,
@@ -119,11 +119,11 @@ class GNBackend(ExternalBackend):
             "",
         ])
 
-    def package_dotfile_text(self, node: PackageNode) -> str:
+    def package_dotfile_text(self, name: str, node: PackageNode) -> str:
         """One package's own `.gn`: its own options only (the project's are the project's)."""
         root = Path(node.entry).parent
         return self.dotfile_text(
-            root.name, node.version, str(root), node.configs, node.options,
+            name, node.version, str(root), node.configs, node.options,
         )
 
     def _introspect_targets(self, name: str, node: PackageNode) -> Interface:
@@ -355,20 +355,32 @@ class GNBackend(ExternalBackend):
         return item
 
     def _gn(self, args: list[str], root: Path, dotfile: Path, where: str) -> str:
+        # The root becomes part of GN's own `ninja` regeneration rule verbatim; a path
+        # with whitespace or label punctuation would make the rule line unparsable.
         command = [
-            backends.require_tool("gn"), f"--root={root}", f"--dotfile={dotfile}", *args,
+            backends.require_tool("gn"), f"--root={utils.gn_label_path(root)}",
+            f"--dotfile={dotfile}", *args,
         ]
         return utils.run_command(command, where, stream=False)
 
     def refresh(self, name: str, node: PackageNode) -> None:
         """Let the package's ninja rerun `gn gen` when a `BUILD.gn` or the `.gn` changed, then
         forget the answers `gn desc` gave about it."""
+        self._interfaces.pop(name, None)
         self._cps.pop(name, None)
         self._configs = {k: v for k, v in self._configs.items() if k[0] != node.builddir}
         self._archive_inputs = {
             k: v for k, v in self._archive_inputs.items() if k[0] != node.builddir
         }
-        if (Path(node.builddir) / "build.ninja").is_file():
-            ninja = backends.require_tool("ninja")
-            utils.run_command([ninja, "-C", node.builddir, "build.ninja"], name)
+        build = Path(node.builddir)
+        if not (build / "build.ninja").is_file():
+            return
+        root = Path(node.entry).parent
+        if utils.posix(utils.gn_label_path(root)) != utils.posix(root.resolve()):
+            # GN's own ninja regeneration rule does not quote a root path with spaces;
+            # regenerate directly instead of letting ninja run the broken rule.
+            self._run_configure(name, node, [])
+            return
+        ninja = backends.require_tool("ninja")
+        utils.run_command([ninja, "-C", node.builddir, "build.ninja"], name)
 

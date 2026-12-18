@@ -1,14 +1,14 @@
-# lvgl_image: convert images to LVGL C arrays with LVGL's own
-# scripts/LVGLImage.py and compile them with the target that depends on this
-# one. The converter checks formats and parameters and reports its own errors;
-# this only passes them on.
+# lvgl_image: convert images to LVGL C arrays with the converter of the lvgl package
+# (scripts/lvgl_image.py) and compile them with the target that depends on this one. The
+# converter checks formats and parameters and reports its own errors; this only passes
+# them on.
 #
 #   lvgl_image("icons") {
 #     inputs = [
 #       {
 #         src = "assets/power.png"
 #         name = "icon_power"              # the C symbol; the file is <name>.c
-#         format = "ARGB8888"              # --cf (default ARGB8888)
+#         format = "ARGB8888"              # --format (default ARGB8888)
 #       },
 #       {
 #         src = "assets/logo.png"
@@ -18,32 +18,29 @@
 #     ]
 #     args = {                             # optional defaults for every image
 #       format = "I8"
-#       compress = "LZ4"                   # NONE, RLE or LZ4; omitted: what lv_conf.h allows
+#       compress = "NONE"                  # NONE, RLE or LZ4; omitted: what lv_conf.h allows
+#       dpi = 320                          # --dpi: this artwork is 2x (96 px = 48 dp); 0 = as-is
 #       align = 4                          # --align (stride alignment in bytes)
 #       background = "0xffffff"            # --background (formats without alpha)
+#       filter = "lanczos3"                # auto, nearest, box, bilinear or lanczos3
 #       premultiply = true                 # --premultiply
 #       rgb565dither = true                # --rgb565dither
-#       nemagfx = true                     # --nemagfx
 #     }
 #     deps = [ ":lvgl" ]                   # the generated sources include lvgl.h
 #   }
 #
-# Compression follows the project's lv_conf.h (the LV_BUILD_CONF_PATH option of
-# the lvgl package): LZ4, else RLE, when LV_BIN_DECODER_RAM_LOAD is on, else
-# none. An explicit compress needs the decoder enabled there. The image is
-# converted again when lv_conf.h, the
-# converter or an argument changes. Declare it with LV_IMAGE_DECLARE(<name>).
+# The image is rasterised for the project's DPI (LV_DPI_DEF of its lv_conf.h, the
+# LV_BUILD_CONF_PATH option of the lvgl package): round(px * screen_dpi / dpi), where `dpi`
+# is the artwork's own DPI. `dpi = 0` keeps the source pixels; 160 is 1x art; 320 is 2x
+# art. Compression follows the same
+# lv_conf.h: LZ4, else RLE, when LV_BIN_DECODER_RAM_LOAD is on, else none. An explicit
+# compress needs the decoder enabled there. The image is converted again when lv_conf.h or
+# an argument changes. Declare it with LV_IMAGE_DECLARE(<name>).
 
 template("lvgl_image") {
-  # the lvgl package of the plan: where its wrappers are, and the project's lv_conf.h
+  # the lvgl package of the plan: where its wrapper is, and the project's lv_conf.h
   import("${gnb_output_dir}/packages/lvgl/info.gni")
-  _conf = ""
-  foreach(_option, gnb_pkg_info.options) {
-    if (_option[0] == "LV_BUILD_CONF_PATH") {
-      _conf = _option[1]
-    }
-  }
-  _wrapper = gnb_pkg_info.pkgdir + "/lvgl_image.py"
+  _wrapper = gnb_pkg_info.pkgdir + "/scripts/lvgl_image.py"
   _output = "$target_gen_dir/$target_name"
   _converted = []
   _names = []
@@ -77,14 +74,14 @@ template("lvgl_image") {
       outputs = [ "$_output/${_name}.c" ]
       depfile = "${outputs[0]}.d"
       args = [
-        "--conf",
-        _conf,
-        "--lvgl",
-        gnb_pkg_info.srcdir,
+        "--plan",
+        rebase_path("${gnb_output_dir}/build.json", root_build_dir),
         "--depfile",
         rebase_path(depfile, root_build_dir),
         "--output",
         rebase_path(outputs[0], root_build_dir),
+        "--name",
+        _name,
       ]
       if (defined(_options.compress)) {
         args += [
@@ -97,16 +94,15 @@ template("lvgl_image") {
         _format = _options.format
       }
       args += [
-        "--",
-        "--ofmt",
-        "C",
-        "--cf",
+        "--format",
         _format,
-        "--name",
-        _name,
-        "-o",
-        rebase_path(_output, root_build_dir),
       ]
+      if (defined(_options.dpi)) {
+        args += [
+          "--dpi",
+          "${_options.dpi}",
+        ]
+      }
       if (defined(_options.align)) {
         args += [
           "--align",
@@ -119,14 +115,17 @@ template("lvgl_image") {
           "${_options.background}",
         ]
       }
+      if (defined(_options.filter)) {
+        args += [
+          "--filter",
+          _options.filter,
+        ]
+      }
       if (defined(_options.premultiply) && _options.premultiply) {
         args += [ "--premultiply" ]
       }
       if (defined(_options.rgb565dither) && _options.rgb565dither) {
         args += [ "--rgb565dither" ]
-      }
-      if (defined(_options.nemagfx) && _options.nemagfx) {
-        args += [ "--nemagfx" ]
       }
       args += [ rebase_path(_src, root_build_dir) ]
     }

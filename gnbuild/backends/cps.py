@@ -63,6 +63,16 @@ def write_cps(
     utils.atomic_write(path, json.dumps(document, indent=2) + "\n")
     return path
 
+def _pc_token(value: str) -> str:
+    """One `.pc` `Cflags:`/`Libs:` token: pkg-config's backslash escapes keep it whole."""
+    out: list[str] = []
+    for char in value:
+        if char.isspace() or char in '"\'\\#$':
+            out.append("\\")
+        out.append(char)
+    return "".join(out)
+
+
 def write_pkg_config(
     interface: Interface, package_dir: Path, name: str, version: str, requires: list[str]
 ) -> Path:
@@ -86,6 +96,8 @@ def write_pkg_config(
         link += [f"-L{path}" for path in target.lib_dirs] + list(target.ldflags)
     if any("\n" in flag for flag in flags + link):
         raise GnbError(f"package {name!r}: a flag with a newline cannot be written to a .pc file")
+    flags = [_pc_token(flag) for flag in flags]
+    link = [_pc_token(item) for item in link]
     lines += ["Cflags: " + " ".join(flags), "Libs: " + " ".join(link)]
     directory = package_dir / PKG_CONFIG_SUBDIR
     directory.mkdir(parents=True, exist_ok=True)

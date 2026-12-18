@@ -46,6 +46,32 @@ def test_the_depfile_lists_what_the_nested_build_read_outside_its_directory(nest
     assert "gen.txt" not in deps and str(build / "out") not in deps  # its own files are not
 
 
+def test_two_runs_for_one_build_directory_take_turns(nested):
+    """Ninja may run two actions of one package in parallel; both invoke nested ninja in the
+    same build directory, so the runner serializes them with a lock."""
+    tmp_path, _, build = nested
+    overlap = tmp_path / "overlap"
+    script = (
+        "import pathlib, time\n"
+        "p = pathlib.Path(" + repr(str(overlap)) + ")\n"
+        "assert not p.exists()\n"
+        "p.write_text('inside')\n"
+        "time.sleep(0.4)\n"
+        "p.unlink()\n"
+    )
+
+    def command(name):
+        return [
+            sys.executable, "-B", runner.__file__, "--depfile", str(tmp_path / f"{name}.d"),
+            "--output", name, "--dir", str(build), "--", sys.executable, "-c", script,
+        ]
+
+    first = subprocess.Popen(command("a"))
+    second = subprocess.Popen(command("b"))
+    assert (first.wait(), second.wait()) == (0, 0)
+    assert not overlap.exists()
+
+
 def test_a_failing_build_fails_the_action_and_writes_no_depfile(nested):
     tmp_path, _, build = nested
     result, depfile = run_runner(tmp_path, build, "--", sys.executable, "-c", "raise SystemExit(3)")

@@ -12,9 +12,15 @@ from .toolchain import WHOLE_ARCHIVE_PARTS, Toolchain
 
 # option keys (cmake -D / GN args): identifiers, uppercase allowed
 _OPTION_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
-_SCALARS = (str, bool, int, float)  # float only reaches the request tables; a declared
-# option (the recipe's [versions.<key>.options] defaults) is bool/int/str/list, the types
-# gnb can merge
+# GN has no float syntax, and every option is rendered into GN text (info.gni or .gn)
+_SCALARS = (str, bool, int)
+
+
+def _has_float(value: object) -> bool:
+    """Whether a TOML scalar/list value holds a float (including NaN/Inf)."""
+    if isinstance(value, float):
+        return True
+    return isinstance(value, list) and any(isinstance(item, float) for item in value)
 
 
 def table_fields(path: Path | str, where: str, table: object, allowed: set[str]) -> None:
@@ -107,6 +113,11 @@ def options(path: Path | str, where: str, value: object) -> dict:
             raise GnbError(f"{path}: {where}: invalid option key {key!r}")
         if isinstance(val, dict):
             raise GnbError(f"{path}: {where}.{key}: nested tables are not supported")
+        if _has_float(val):
+            raise GnbError(
+                f"{path}: {where}.{key}: float options are not supported (GN has no "
+                "float literal)"
+            )
         if not isinstance(val, _SCALARS) and not (
             isinstance(val, list) and all(isinstance(v, _SCALARS) for v in val)
         ):
@@ -117,14 +128,14 @@ def options(path: Path | str, where: str, value: object) -> dict:
 def declared_options(path: Path | str, where: str, value: object) -> dict:
     """A recipe's declared option defaults: bool/int/string/list — the types whose
     merge rule gnb knows (booleans maximize, lists union, the rest must agree)."""
-    checked = options(path, where, value)
-    for key, val in checked.items():
-        if isinstance(val, float):
-            raise GnbError(
-                f"{path}: {where}.{key}: a declared option is a bool, int, string or "
-                "list, not a float"
-            )
-    return checked
+    if isinstance(value, dict):
+        for key, val in value.items():
+            if _has_float(val):
+                raise GnbError(
+                    f"{path}: {where}.{key}: a declared option is a bool, int, string or "
+                    "list, not a float"
+                )
+    return options(path, where, value)
 
 
 def configs(path: Path | str, where: str, value: object) -> dict:

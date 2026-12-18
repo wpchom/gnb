@@ -30,6 +30,22 @@ def test_literal_refuses_what_gn_has_no_syntax_for():
         gntext.literal({"a": 1})
 
 
+def test_literal_refuses_floats_and_out_of_range_integers():
+    with pytest.raises(GnbError, match="float"):
+        gntext.literal(0.5)
+    with pytest.raises(GnbError, match="out of range"):
+        gntext.literal(2**63)
+    assert gntext.literal(-(2**63)) == str(-(2**63))
+
+
+def test_string_refuses_a_raw_newline_or_control_character():
+    with pytest.raises(GnbError, match="control character"):
+        gntext.string("a\nb")
+    with pytest.raises(GnbError, match="control character"):
+        gntext.string("a\x00b")
+    assert gntext.string("a\tb") == '"a\tb"'  # a tab is legal in a GN string
+
+
 def test_under_keeps_the_variable_but_escapes_the_path():
     assert gntext.under("root_build_dir", "a b/$x/lib.a") == '"$root_build_dir/a b/\\$x/lib.a"'
 

@@ -46,10 +46,13 @@ class Cache:
 
     @staticmethod
     def subdirectories(directory: Path) -> list[Path]:
-        """Sorted subdirectories, or none when `directory` does not exist."""
-        if not directory.is_dir():
+        """Sorted real subdirectories, or none when `directory` does not exist."""
+        if directory.is_symlink() or not directory.is_dir():
             return []
-        return sorted(path for path in directory.iterdir() if path.is_dir())
+        return sorted(
+            path for path in directory.iterdir()
+            if path.is_dir() and not path.is_symlink()
+        )
 
     def ensure(self) -> None:
         utils.ensure_ignored_dir(self.root)
@@ -118,8 +121,14 @@ class Cache:
         """Delete one version of package `name` under `root` (`packages/<name>` or
         `downloads/<name>`), or every version; `action` is the command, for messages.
         Returns the directories deleted; the package directory goes with its last version."""
+        for path in (root.parent, root):
+            if path.is_symlink():
+                raise GnbError(f"unsafe cache symlink: {path}")
         if not root.is_dir():
             raise GnbError(f"package {name!r} not found in {root.parent}")
+        for entry in root.iterdir():
+            if entry.is_symlink():
+                raise GnbError(f"unsafe cache symlink: {entry}")
         cached = [unquote(path.name) for path in Cache.subdirectories(root)]
         # a version becomes a directory name: `.` and `..` would name the package directory
         # itself or its parent, and the wrong one would be deleted below
@@ -139,7 +148,7 @@ class Cache:
             targets = Cache.subdirectories(root)
         else:
             target = root / Cache.version_name(version)
-            if not target.is_dir():
+            if target.is_symlink() or not target.is_dir():
                 raise GnbError(
                     f"{name} {version} not found in {root} "
                     f"(cached: {', '.join(cached) or 'none'})"

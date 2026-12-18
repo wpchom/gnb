@@ -116,7 +116,17 @@ template("gnb_whole_config") {
   }
   _configs = []
   foreach(_lib, _libs) {
-    _id = string_replace(string_replace(string_replace(_lib, ":", "__"), ".", "_"), "-", "_")
+    # Escape `_` first, then every other separator with its own two-character code: the
+    # encoding is reversible, so `pkg:a-b` and `pkg:a_b` cannot name the same config.
+    _id = string_replace(
+        string_replace(
+            string_replace(
+                string_replace(
+                    string_replace(_lib, "_", "__"),
+                    ":", "_C"),
+                ".", "_D"),
+            "-", "_H"),
+        "+", "_P")
     _configs += [ ":${target_name}__${_id}" ]
     config("${target_name}__${_id}") {
       _hits = filter_include(gnb_pkg_archives, [ "${_lib}=*" ])
@@ -156,7 +166,19 @@ template("gnb_action") {
                              "package",
                              "script",
                            ])
-    script = gnb_pkg_info.srcdir + "/" + invoker.script
+    _script = invoker.script
+    _normalized = string_replace(_script, "\\", "/")
+    _parts = string_split(_normalized, ":")
+    _absolute = filter_include([_normalized], [ "/*" ]) != []
+    if (len(_parts) >= 2 && len(_parts[0]) == 1 &&
+        filter_include([_parts[1]], [ "/*" ]) != []) {
+      _absolute = true
+    }
+    if (_absolute) {
+      script = _script
+    } else {
+      script = gnb_pkg_info.srcdir + "/" + _script
+    }
   }
 }
 

@@ -42,6 +42,119 @@ def posix(path: object) -> str:
     return Path(text).as_posix() if text else ""
 
 
+# GN labels become ninja rule names unchanged: whitespace or punctuation in an absolute
+# label path would make the generated ninja file unparseable.
+_LABEL_UNSAFE = set('#$%&;()[]{}!@,`\'<>|^:')
+
+
+def _label_safe(path: Path) -> bool:
+    text = path.as_posix()
+    if os.name == "nt" and len(text) >= 2 and text[1] == ":" and text[0].isalpha():
+        text = text[2:]  # the drive colon is part of GN's absolute-label syntax
+    return not any(char.isspace() or char in _LABEL_UNSAFE for char in text)
+
+
+def _short_path(path: Path) -> Path:
+    """Windows' 8.3 path when available: the account and temp directories often hold spaces."""
+    if os.name != "nt":
+        return path
+    try:
+        import ctypes
+
+        buffer = ctypes.create_unicode_buffer(32768)
+        length = ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, len(buffer))
+    except (AttributeError, OSError):
+        return path
+    return Path(buffer.value) if length and length < len(buffer) else path
+
+
+def _alias_base() -> Path:
+    if os.name == "nt":
+        local = os.environ.get("LOCALAPPDATA")
+        home = Path(local) if local else Path.home() / "AppData" / "Local"
+        roots = [
+            (home, "gnb/cache/links"),
+            (Path(tempfile.gettempdir()), "gnb/links"),
+        ]
+    else:
+        cache = os.environ.get("XDG_CACHE_HOME")
+        home = Path(cache) if cache else Path.home() / ".cache"
+        uid = os.getuid() if hasattr(os, "getuid") else "user"
+        roots = [
+            (home, "gnb/links"),
+            (Path(tempfile.gettempdir()) / f"gnb-links-{uid}", "links"),
+        ]
+    for root, suffix in roots:
+        candidate = _short_path(root) / suffix
+        if not candidate.is_absolute():
+            candidate = Path(os.path.abspath(candidate))
+        if not _label_safe(candidate):
+            continue
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            continue
+        return candidate
+    raise GnbError("no directory without GN-unsafe characters for a label alias; set XDG_CACHE_HOME")
+
+
+def gn_label_path(path: Path) -> Path:
+    """A directory path safe to use in a GN label: `path` itself when safe, else a stable
+    symlink (junction on Windows) under a cache directory whose path is safe.
+
+    GN turns an absolute label path into a ninja rule name without escaping it; a space or
+    GN punctuation in the output directory or bundled resources path would otherwise break
+    the generated ninja file."""
+    target = Path(path).resolve()
+    if _label_safe(target):
+        return target
+    Path(target).mkdir(parents=True, exist_ok=True)
+    base = _alias_base()
+    digest = hashlib.sha256(target.as_posix().encode("utf-8")).hexdigest()[:16]
+    link = base / digest
+    try:
+        if os.path.samefile(link, target):
+            return link
+    except OSError:
+        pass
+    if link.is_symlink() or link.is_file():
+        try:
+            link.unlink()
+        except OSError as error:
+            raise GnbError(f"cannot replace GN label alias {link}: {error}") from error
+    elif link.exists():
+        try:
+            link.rmdir()
+        except OSError as error:
+            raise GnbError(f"cannot replace GN label alias {link}: {error}") from error
+    try:
+        os.symlink(target, link, target_is_directory=True)
+    except OSError as error:
+        if os.name != "nt":
+            try:
+                if os.path.samefile(link, target):
+                    return link
+            except OSError:
+                pass
+            raise GnbError(f"cannot create GN label alias {link} -> {target}: {error}") from error
+        try:
+            made = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                capture_output=True, text=True,
+            )
+        except OSError as failure:
+            raise GnbError(f"cannot create GN label alias {link} -> {target}: {failure}") from failure
+        if made.returncode:
+            detail = made.stderr.strip() or made.stdout.strip()
+            raise GnbError(f"cannot create GN label alias {link} -> {target}: {detail}")
+    try:
+        if not os.path.samefile(link, target):
+            raise GnbError(f"GN label alias {link} does not point to {target}")
+    except OSError as error:
+        raise GnbError(f"cannot verify GN label alias {link} -> {target}: {error}") from error
+    return link
+
+
 def ensure_ignored_dir(directory: Path) -> None:
     """Create the directory with a `*` .gitignore unless one already exists."""
     directory.mkdir(parents=True, exist_ok=True)

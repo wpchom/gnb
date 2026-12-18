@@ -577,6 +577,35 @@ class TestPackage:
         assert code == 2 and "invalid package name" in err
         assert (app_cache / "victim").is_dir()
 
+    def test_clean_refuses_a_symlinked_package(self, capsys, work, app_cache):
+        cached = app_cache / ".gnb"
+        victim = work / "victim"
+        (victim / "1.0.0").mkdir(parents=True)
+        (victim / "1.0.0" / "precious.txt").write_text("keep")
+        (cached / "packages").mkdir(parents=True)
+        os.symlink(victim, cached / "packages" / "lib")
+        code, _, err = gnb(capsys, "p", "clean", "lib", "-b", str(app_cache), "--all")
+        assert code == 2 and "symlink" in err
+        assert (victim / "1.0.0" / "precious.txt").is_file()
+
+    def test_remove_refuses_a_symlinked_download(self, capsys, work, app_cache):
+        cached = app_cache / ".gnb"
+        victim = work / "victim"
+        (victim / "1.0.0").mkdir(parents=True)
+        (victim / "1.0.0" / "precious.txt").write_text("keep")
+        (cached / "downloads").mkdir(parents=True)
+        os.symlink(victim, cached / "downloads" / "lib")
+        code, _, err = gnb(capsys, "p", "remove", "lib", "-b", str(app_cache), "--all")
+        assert code == 2 and "symlink" in err
+        assert (victim / "1.0.0" / "precious.txt").is_file()
+
+    def test_fetch_an_empty_package_name_is_a_clean_error(self, capsys, work, app_cache):
+        code, _, err = gnb(
+            capsys, "p", "fetch", "", "-b", str(app_cache),
+            "--repos", str(app_cache / "packages"),
+        )
+        assert code == 2 and "invalid package name" in err and "Traceback" not in err
+
     @needs_git
     def test_git_packages_have_no_download_layer(self, capsys, work, git_repo, app_cache):
         git_repo.commit("one", tag="v1")

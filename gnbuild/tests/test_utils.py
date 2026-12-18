@@ -51,6 +51,23 @@ def test_posix_spells_a_path_with_forward_slashes(tmp_path):
     assert utils.posix(tmp_path / "a" / "b") == (tmp_path / "a" / "b").as_posix()
 
 
+def test_gn_label_path_leaves_a_safe_path_alone(tmp_path):
+    target = tmp_path / "safe"
+    target.mkdir()
+    assert utils.gn_label_path(target) == target.resolve()
+
+
+def test_gn_label_path_aliases_a_path_whose_label_would_break_ninja(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
+    target = tmp_path / "space dir"
+    target.mkdir()
+    alias = utils.gn_label_path(target)
+    assert alias != target.resolve() and os.path.samefile(alias, target)
+    assert " " not in alias.as_posix()
+    assert utils.gn_label_path(target) == alias  # stable
+
+
 def test_ensure_ignored_dir(tmp_path):
     target = tmp_path / "a" / "b"
     utils.ensure_ignored_dir(target)

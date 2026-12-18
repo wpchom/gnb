@@ -10,6 +10,7 @@ import pytest
 
 import gnbuild
 from gnbuild import GnbError, resources as gnb_resources, utils
+from gnbuild.backends import cps
 from gnbuild.backends.meson import meson_list, meson_string
 from gnbuild.backends.project import OutputDir
 from gnbuild.plan import Plan
@@ -59,6 +60,36 @@ def build(capsys, out):
 def link_of(work):
     """The link line gnb generated for `app` in `work/out`."""
     return (work / "out" / "obj" / "app.ninja").read_text()
+
+
+def test_pkg_config_escapes_paths_with_spaces_and_punctuation(tmp_path):
+    """pkg-config splits on whitespace before backslash unescaping; a path with a space or
+    a flag with a quote must stay one token."""
+    pc = cps.write_pkg_config(
+        cps.Interface(
+            {"a": cps.TargetInterface(
+                "a", artifact=str(tmp_path / "lib dir" / "liba.a"),
+                include_dirs=[str(tmp_path / "inc #dir")],
+                defines=['Q="x y"'], cflags=["-DZ=$v"],
+                lib_dirs=[str(tmp_path / "lib dir")],
+                ldflags=["-Wl,-rpath,/a b"],
+            )},
+            ["a"],
+        ),
+        tmp_path, "pkg", "1.0", [],
+    )
+    env = {**os.environ, "PKG_CONFIG_PATH": str(pc.parent)}
+    result = subprocess.run(
+        ["pkg-config", "--cflags", "--libs", "pkg"],
+        env=env, capture_output=True, text=True,
+    )
+    if result.returncode:
+        pytest.skip("pkg-config not installed")
+    import shlex
+    tokens = shlex.split(result.stdout)
+    assert "-I" + str(tmp_path / "inc #dir") in tokens
+    assert "-DQ=\"x y\"" in tokens
+    assert str(tmp_path / "lib dir" / "liba.a") in tokens
 
 
 @needs_cmake
@@ -392,6 +423,35 @@ class TestMeson:
         build(capsys, work / "out")
         assert program(work / "out") == "changed"
 
+    def test_editing_the_build_file_refreshes_the_interface_on_build(self, capsys, work):
+        files = {
+            "meson.build": """project('mesh', 'c')
+pub = declare_dependency(include_directories: include_directories('include'),
+  compile_args: ['-DMESH_PUB=1', '-DEXTRA=1'])
+mesh = static_library('mesh', 'mesh.c', dependencies: [pub])
+""",
+            "include/mesh.h": "const char *mesh_greeting(void);\n",
+            "mesh.c": '#include "mesh.h"\nconst char *mesh_greeting(void) { return "hi"; }\n',
+        }
+        main = (
+            '#include <stdio.h>\n#include "mesh.h"\n'
+            'int main(void) { printf("%s %d\\n", mesh_greeting(), EXTRA); return 0; }\n'
+        )
+        project = write_native_project(
+            work / "app",
+            {"mesh": {"files": files, "entry": "meson.build",
+                      "exports": 'libs = ["mesh"]'}},
+            main,
+        )
+        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        build(capsys, work / "out")
+        assert program(work / "out") == "hi 1"
+        build_file = work / "app" / "third_party" / "mesh" / "meson.build"
+        build_file.write_text(build_file.read_text().replace("'-DEXTRA=1'", "'-DEXTRA=9'"))
+        build(capsys, work / "out")
+        assert program(work / "out") == "hi 9"
+        assert '"EXTRA"' in (work / "out" / "packages" / "mesh" / "cps" / "mesh.cps").read_text()
+
     def test_clean_and_rebuild(self, capsys, work):
         gnb(capsys, "config", "out", "-b", self.meson_project(work))
         build(capsys, work / "out")
@@ -550,14 +610,20 @@ mesh = static_library('mesh', 'mesh.c', dependencies: [zcalc, mesh_pub])
         assert mesh["includes"] and "link_libraries" not in mesh
         assert mesh["type"] == "archive" and cps["default_components"] == ["mesh"]
 
-    @pytest.mark.parametrize("value", ["0.5", "3000000000"])
-    def test_a_number_json_cannot_hold_is_written_as_a_gn_literal(self, capsys, work, value):
-        # a float and an integer beyond 32 bits are GN literals now: `info.gni` is GN
-        # text, not JSON, so GN takes both natively
-        project = self.meson_project(work, f"[versions.default.deps.mesh]\noptions = {{ greeting = {value} }}\n")
+    def test_a_large_integer_is_written_as_a_gn_literal(self, capsys, work):
+        project = self.meson_project(
+            work, "[versions.default.deps.mesh]\noptions = { greeting = 3000000000 }\n"
+        )
         assert gnb(capsys, "config", "out", "-b", project)[0] == 0
         info = (work / "out" / "packages" / "mesh" / "info.gni").read_text()
-        assert f'["greeting", {value}]' in info
+        assert '["greeting", 3000000000]' in info
+
+    def test_a_float_option_is_refused_at_plan_time(self, capsys, work):
+        project = self.meson_project(
+            work, "[versions.default.deps.mesh]\noptions = { greeting = 0.5 }\n"
+        )
+        code, _, err = gnb(capsys, "config", "out", "-b", project)
+        assert code == 2 and "float options are not supported" in err
 
     def test_meson_must_be_installed(self, capsys, work, monkeypatch):
         project = self.meson_project(work)
@@ -1236,6 +1302,119 @@ class TestGNPackage:
         )
         build(capsys, work / "out")
         assert program(work / "out") == "9"
+
+    def test_editing_its_public_config_refreshes_its_cps_on_build(self, capsys, work):
+        root = self.star_project(work)
+        assert gnb(capsys, "config", "out", "-b", root)[0] == 0
+        build(capsys, work / "out")
+        build_file = root / "third_party" / "star" / "BUILD.gn"
+        build_file.write_text(
+            build_file.read_text().replace(
+                'defines = [ "STAR_LEVEL=$star_level" ]',
+                'defines = [ "STAR_LEVEL=$star_level", "EXTRA=7" ]',
+            )
+        )
+        build(capsys, work / "out")
+        cps_text = (work / "out" / "packages" / "star" / "cps" / "star.cps").read_text()
+        registered = (work / "out" / "packages" / "star" / "BUILD.gn").read_text()
+        assert '"EXTRA"' in cps_text and "EXTRA=7" in registered
+
+    def test_the_package_dotfile_names_the_package_not_its_source_directory(
+        self, capsys, work
+    ):
+        root = write_project(work / "app", "[versions.default.deps.star]\n")
+        source = work / "source"
+        write_files(source, GN_STAR)
+        write_recipe(root / "packages", "star", {"1.0.0": ""}, url=str(source),
+                     extra='[versions.default.exports]\nlibs = ["star"]\n')
+        write_files(root, {
+            "main.c": STAR_MAIN,
+            "BUILD.gn": 'gnb_package("star") {}\nexecutable("app") { sources = [ "main.c" ] '
+                        'deps = [ ":star" ] }\n',
+        })
+        assert gnb(capsys, "config", "out", "-b", root)[0] == 0
+        dotfile = (work / "out" / "packages" / "star" / "build" / ".gn").read_text()
+        assert 'gnb_project_name = "star"' in dotfile
+        assert 'gnb_project_name = "source"' not in dotfile
+        build(capsys, work / "out")
+        assert program(work / "out") == "1"
+
+    def test_a_package_turned_binary_drops_its_stale_registration(self, capsys, work):
+        root = self.star_project(work)
+        (root / "BUILD.gn").write_text(
+            'executable("app") { sources = [ "main.c" ] }\n'
+        )
+        write_files(root, {"main.c": "int main(void) { return 0; }\n"})
+        assert gnb(capsys, "config", "out", "-b", root)[0] == 0
+        recipe = root / "packages" / "s" / "star" / "gnb.toml"
+        recipe.write_text(recipe.read_text().replace('kind = "source"', 'kind = "binary"'))
+        code, _, err = gnb(capsys, "config", "out", "-b", root)
+        assert code == 0, err
+        directory = work / "out" / "packages" / "star"
+        assert (directory / "info.gni").is_file()
+        assert not (directory / "BUILD.gn").exists()
+        assert not (directory / "cps").exists()
+        assert not (directory / "pkgconfig").exists()
+        assert not (directory / "build").exists()
+
+    def test_whole_config_names_differ_for_lib_names_that_used_to_collide(
+        self, capsys, work
+    ):
+        root = write_project(work / "app", "[versions.default.deps.star]\n")
+        write_files(root / "third_party" / "star", {
+            "BUILD.gn": (
+                'config("pub") { include_dirs = [ "include" ] }\n'
+                'static_library("a-b") { sources = [ "a-b.c" ] public_configs = [ ":pub" ] }\n'
+                'static_library("a_b") { sources = [ "a_b.c" ] public_configs = [ ":pub" ] }\n'
+            ),
+            "include/star.h": "int f1(void); int f2(void);\n",
+            "a-b.c": '#include <stdio.h>\n'
+                     '__attribute__((constructor)) static void r1(void) { puts("r1"); }\n'
+                     "int f1(void) { return 1; }\n",
+            "a_b.c": '#include <stdio.h>\n'
+                     '__attribute__((constructor)) static void r2(void) { puts("r2"); }\n'
+                     "int f2(void) { return 2; }\n",
+        })
+        write_recipe(root / "packages", "star", {"1.0.0": ""},
+                     url=str(root / "third_party" / "star"),
+                     extra='[versions.default.exports]\nlibs = ["a-b", "a_b"]\n')
+        write_files(root, {
+            "main.c": '#include <stdio.h>\n#include "star.h"\n'
+                      'int main(void) { printf("%d\\n", f1() + f2()); return 0; }\n',
+            "BUILD.gn": (
+                'gnb_package("star") {}\n'
+                'gnb_whole_config("whole") { libs = [ "star:a-b", "star:a_b" ] }\n'
+                'executable("app") { sources = [ "main.c" ] deps = [ ":star" ] '
+                'configs += [ ":whole" ] }\n'
+            ),
+        })
+        assert gnb(capsys, "config", "out", "-b", root)[0] == 0
+        build(capsys, work / "out")
+        assert program(work / "out") == "r1\nr2\n3"
+
+    def test_gnb_keeps_an_absolute_script_path(self, capsys, work):
+        project = TestPackageGni().project(work)
+        gni = project / "packages" / "k" / "kit" / "conv.gni"
+        absolute = str(work / "kit" / "scripts" / "conv.py")
+        gni.write_text(gni.read_text().replace('script = "scripts/conv.py"',
+                                               f'script = "{absolute}"'))
+        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        build(capsys, work / "out")
+        assert program(work / "out") == "hello"
+
+    def test_a_project_in_a_directory_with_spaces_builds_and_regenerates(self, capsys, work):
+        root = work / "app dir"
+        out = work / "out dir"
+        write_native_project(
+            root, {"star": {"files": GN_STAR, "exports": 'libs = ["star"]'}}, STAR_MAIN
+        )
+        assert gnb(capsys, "config", out, "-b", root)[0] == 0
+        build(capsys, out)
+        assert program(out) == "1"
+        gn = root / "third_party" / "star" / "BUILD.gn"
+        gn.write_text(gn.read_text().replace("star_level = 1", "star_level = 9"))
+        build(capsys, out)
+        assert program(out) == "9"
     def test_a_dependency_reaches_only_the_targets_that_use_it(self, capsys, work):
         """A package's public flags come through GN (`gnb_package`), target by target: a
         target that does not depend on the package compiles without them. Merging them into

@@ -186,6 +186,14 @@ def test_a_header_only_package_has_no_action():
     assert 'group("h")' in rendered and 'group("default")' in rendered
 
 
+def test_actions_are_serialized_by_the_runner_lock_not_a_package_pool():
+    """A pool name is derived from the package name; a name with `.`/`+` becomes a GN label
+    that GN emits into ninja unescaped. The runner holds the lock for the build directory."""
+    rendered = text(Interface({"a": target("a"), "b": target("b")}, ["a", "b"]))
+    assert "pool(" not in rendered and "pool = " not in rendered
+    assert rendered.count("runner.py") == 2
+
+
 def test_a_prebuilt_package_is_rendered_without_a_build():
     """`build=None`: its libraries exist already, so nothing waits for an action."""
     lib = TargetInterface("v", artifact="/src/libv.a", libs=["/src/libw.a"])

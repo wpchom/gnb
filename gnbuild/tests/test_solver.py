@@ -125,6 +125,26 @@ def test_conflicting_scalar_options_at_the_same_depth_fail(world):
         world.plan()
 
 
+def test_a_declared_list_option_checks_every_consumer_and_item_type(world):
+    world.recipe(
+        "c", {"1.0.0": ""},
+        extra='[versions.default.options]\nL = ["template"]\n',
+    )
+    world.project('[deps.c]\noptions = { L = ["near"] }\n')
+    assert world.plan().packages["c"].options["L"] == ["template", "near"]
+    world.project('[deps.c]\noptions = { L = [1] }\n')
+    with pytest.raises(GnbError, match="does not match its recipe's declared type"):
+        world.plan()
+
+
+def test_a_list_option_never_merges_with_a_scalar_of_the_same_key(world):
+    world.recipe("a", {"1.0.0": {"deps": {"c": ("*", 'options = { L = ["x"] }\n')}}})
+    world.recipe("c", {"1.0.0": ""})
+    world.project('[deps.a]\n[deps.c]\noptions = { L = "x" }\n')
+    with pytest.raises(GnbError, match="option 'L' conflict"):
+        world.plan()
+
+
 def test_a_scalar_option_conflict_at_any_depth_fails_and_the_overlay_arbitrates(world):
     world.recipe("a", {"1.0.0": {"deps": {"c": ("*", 'options = { X = 1, L = ["far"] }\n')}}})
     world.recipe("c", {"1.0.0": ""})

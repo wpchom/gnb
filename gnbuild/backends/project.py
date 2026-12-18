@@ -35,6 +35,9 @@ BACKENDS = {
 # the backends whose `.cps` Python writes after configure; cmake's is written by the
 # script gnb injects into its configure, so Python must not write it again
 CPS_IN_PYTHON = ("gn", "prebuilt", "meson")
+# the backends whose `.cps` can change when their build files are edited: rewrite it (and
+# its `.pc`) during `gnb build`, before registering the package with GN
+CPS_ON_BUILD = ("gn", "meson")
 
 def _uses_tools(method):
     """Run an `OutputDir` method with its binary packages on PATH."""
@@ -176,22 +179,37 @@ class OutputDir:
             utils.atomic_write(path, self.package_info(name, node))
 
     def _remove_stale_packages(self) -> None:
-        """Remove the registration of every package the plan no longer has: its `.cps`
-        would still be offered to `gnb_whole_config`, and its `BUILD.gn` to `gnb_package`.
+        """Remove registrations of packages the plan no longer builds or no longer has.
+
+        A package dropped from the plan loses its whole registration directory. A package
+        that became `kind = "binary"` drops everything except its `info.gni` (still needed by
+        `gnb_action`); its old `BUILD.gn`, `.cps`, `.pc` and build directory must not linger.
 
         Only a directory gnb wrote a registration into (one holding the `info.gni` that
-        `write_package_info` writes) is removed: the output directory may be the project
+        `write_package_info` writes) is touched: the output directory may be the project
         directory itself, whose `packages/` then also holds the recipes."""
         directory = self.gn.outdir / "packages"
         if not directory.is_dir():
             return
         for path in directory.iterdir():
-            if path.name in self.plan.packages or not (path / "info.gni").is_file():
+            if not (path / "info.gni").is_file():
+                continue
+            node = self.plan.packages.get(path.name)
+            if node is not None and node.kind != "binary":
                 continue
             try:
-                utils.remove_tree(path)
+                if node is None:
+                    utils.remove_tree(path)
+                    continue
+                for child in path.iterdir():
+                    if child.name == "info.gni":
+                        continue
+                    if child.is_dir() and not child.is_symlink():
+                        utils.remove_tree(child)
+                    else:
+                        child.unlink()
             except OSError as error:
-                raise GnbError(f"cannot remove {path}: {error}") from error
+                raise GnbError(f"cannot remove stale registration {path}: {error}") from error
 
     @_uses_tools
     def configure(self) -> None:
@@ -232,6 +250,9 @@ class OutputDir:
             )
         backend.refresh(name, node)
         if not node.is_project:
+            if backend.name in CPS_ON_BUILD:
+                self._write_cps(name, node, backend)
+            self._write_pkg_config(name, node)
             self._register(name, node, backend)
         backend.build(name, node, limit)
 

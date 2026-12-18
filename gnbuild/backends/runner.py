@@ -14,10 +14,12 @@ cannot.
 """
 
 import argparse
+import contextlib
 import os
 import shutil
 import subprocess
 import sys
+import time
 
 sys.dont_write_bytecode = True
 
@@ -59,6 +61,40 @@ def escape(path: str) -> str:
     return path.replace("\\", "\\\\").replace(" ", "\\ ").replace("#", "\\#").replace("$", "$$")
 
 
+@contextlib.contextmanager
+def build_lock(directory: str):
+    """Serialize nested ninja runs for one package build directory."""
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, ".gnb.lock")
+    with open(path, "a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+
+            if handle.seek(0, os.SEEK_END) == 0:
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--depfile", required=True)
@@ -73,30 +109,31 @@ def main() -> int:
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         parser.error("no build command given")
-    build = subprocess.run(
-        command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"
-    )
-    if build.returncode:
-        sys.stderr.write(build.stdout)
-        return 1
-    for source, destination in args.link:
-        # The registration of a package is imported into every dependent package's build
-        # graph, where the outputs sit under that package's build directory; the files are
-        # built once, and reach the importing graph here.
-        destination = os.path.abspath(destination)
-        if os.path.abspath(source) == destination:
-            continue
-        os.makedirs(os.path.dirname(destination), exist_ok=True)
-        if os.path.exists(destination):
-            os.unlink(destination)
-        try:
-            os.link(source, destination)
-        except OSError:  # another filesystem: a copy
-            shutil.copyfile(source, destination)
-    paths = sorted(read_inputs(args.ninja, args.dir, args.targets))
-    os.makedirs(os.path.dirname(os.path.abspath(args.depfile)), exist_ok=True)
-    with open(args.depfile, "w", encoding="utf-8") as stream:
-        stream.write(f"{escape(args.output)}: {' '.join(escape(path) for path in paths)}\n")
+    with build_lock(args.dir):
+        build = subprocess.run(
+            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"
+        )
+        if build.returncode:
+            sys.stderr.write(build.stdout)
+            return 1
+        for source, destination in args.link:
+            # The registration of a package is imported into every dependent package's build
+            # graph, where the outputs sit under that package's build directory; the files are
+            # built once, and reach the importing graph here.
+            destination = os.path.abspath(destination)
+            if os.path.abspath(source) == destination:
+                continue
+            os.makedirs(os.path.dirname(destination), exist_ok=True)
+            if os.path.exists(destination):
+                os.unlink(destination)
+            try:
+                os.link(source, destination)
+            except OSError:  # another filesystem: a copy
+                shutil.copyfile(source, destination)
+        paths = sorted(read_inputs(args.ninja, args.dir, args.targets))
+        os.makedirs(os.path.dirname(os.path.abspath(args.depfile)), exist_ok=True)
+        with open(args.depfile, "w", encoding="utf-8") as stream:
+            stream.write(f"{escape(args.output)}: {' '.join(escape(path) for path in paths)}\n")
     return 0
 
 

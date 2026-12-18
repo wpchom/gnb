@@ -1,6 +1,6 @@
 # lvgl_font: convert fonts to LVGL C files with lv_font_conv (through npx:
 # Node.js and npm needed; the first build fetches the tool, pinned in
-# lvgl_font.py) and compile them with the target that depends on this one. The
+# scripts/lvgl_font.py) and compile them with the target that depends on this one. The
 # tool checks the parameters and reports its own errors.
 #
 #   lvgl_font("fonts") {
@@ -41,13 +41,7 @@
 template("lvgl_font") {
   # the lvgl package of the plan: where its wrappers are, and the project's lv_conf.h
   import("${gnb_output_dir}/packages/lvgl/info.gni")
-  _conf = ""
-  foreach(_option, gnb_pkg_info.options) {
-    if (_option[0] == "LV_BUILD_CONF_PATH") {
-      _conf = _option[1]
-    }
-  }
-  _wrapper = gnb_pkg_info.pkgdir + "/lvgl_font.py"
+  _wrapper = gnb_pkg_info.pkgdir + "/scripts/lvgl_font.py"
   _output = "$target_gen_dir/$target_name"
   _converted = []
   _symbols = []
@@ -82,8 +76,8 @@ template("lvgl_font") {
       outputs = [ "$_output/${_symbol}.c" ]
       depfile = "${outputs[0]}.d"
       args = [
-        "--conf",
-        _conf,
+        "--plan",
+        rebase_path("${gnb_output_dir}/build.json", root_build_dir),
         "--depfile",
         rebase_path(depfile, root_build_dir),
         "--output",
