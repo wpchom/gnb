@@ -324,6 +324,13 @@ class GNBackend(ExternalBackend):
                     (child, path | {dep}) for child in reversed(candidate.link_deps)
                 )
             target.link_deps = kept
+            for name in kept:
+                dep = targets.get(name)
+                if dep is None or found_by_name.get(name, {}).get("type") != "shared_library":
+                    continue
+                # A shared library links its dependencies into itself, and the archive
+                # carries the absorbed ones: a consumer must not get them again via `dep`.
+                dep.link_deps = [item for item in dep.link_deps if item not in expanded]
 
     @staticmethod
     def _keep_dep(
@@ -394,30 +401,27 @@ class GNBackend(ExternalBackend):
                 else:
                     provider = f"target {item!r}"
                     files = set()
-                for path in (target.artifact, *target.libs):
-                    found = self._own_relative(path, build)
-                    if found is not None and found.endswith(".o"):
-                        files.add(found)
-                        explicit.add(found)
+                for raw in (target.artifact, *target.libs):
+                    if not raw.endswith(".o"):
+                        continue
+                    found = self._own_relative(raw, build) or raw
+                    files.add(found)
+                    explicit.add(found)
                 for path in sorted(files):
                     owner = seen.get(path)
-                    if (
-                        owner is not None and owner[0] != provider
-                        and (owner[1] or path in explicit)
+                    if owner is not None and owner[0] != provider and (
+                        owner[1] or path in explicit
                     ):
-                        if owner[2] != export:
-                            what = (
-                                f"{owner[2]!r} and {export!r} both link {path} through "
-                                f"{owner[0]} and {provider}"
-                            )
-                        else:
-                            what = (
-                                f"export {export!r} links {path} twice through "
-                                f"{owner[0]} and {provider}"
+                        owner_provider, _, owner_export = owner
+                        if owner_export != export:
+                            raise GnbError(
+                                f"package {name!r}: {owner_export!r} and {export!r} both "
+                                f"link {path} through {owner_provider} and {provider}, so "
+                                f"a consumer would define it twice; export only one of them"
                             )
                         raise GnbError(
-                            f"package {name!r}: {what}, so a consumer would define it twice; "
-                            f"export only one of them"
+                            f"package {name!r}: export {export!r} links {path} twice through "
+                            f"{owner_provider} and {provider}, so it would define it twice"
                         )
                     seen.setdefault(path, (provider, path in explicit, export))
                 stack.extend(reversed(target.link_deps))

@@ -1192,6 +1192,84 @@ class TestGNPackage:
         build(capsys, work / "out")  # would be "multiple definition of star_level"
         assert program(work / "out") == "3"
 
+    def test_a_complete_archive_whose_group_keeps_a_shared_library_does_not_repeat_its_objects(
+        self, capsys, work
+    ):
+        """A `group` holds a source_set (inside the archive) and a shared library that links
+        that source_set: the shared library stays a direct dependency, but its link deps
+        must drop the absorbed source_set, or the consumer gets its object twice."""
+        root = write_project(work / "app", "[versions.default.deps.star]\n")
+        write_files(root / "third_party" / "star", {
+            "BUILD.gn": (
+                'config("star_public") { include_dirs = [ "include" ] }\n'
+                'source_set("base") { sources = [ "base.c" ]\n'
+                '  public_configs = [ ":star_public" ]\n}\n'
+                'shared_library("dyn") { sources = [ "dyn.c" ]\n'
+                '  deps = [ ":base" ]\n  public_configs = [ ":star_public" ]\n}\n'
+                'group("settings") { deps = [ ":base", ":dyn" ] }\n'
+                'static_library("star") {\n  complete_static_lib = true\n'
+                '  deps = [ ":settings" ]\n  public_configs = [ ":star_public" ]\n}\n'
+            ),
+            "include/star.h": "int base_v(void); int dyn_v(void);\n",
+            "base.c": "int base_v(void) { return 1; }\n",
+            "dyn.c": "extern int base_v(void); int dyn_v(void) { return base_v() + 2; }\n",
+        })
+        write_recipe(root / "packages", "star", {"1.0.0": ""},
+                     url=str(root / "third_party" / "star"),
+                     extra='[versions.default.exports]\nlibs = ["star"]\n')
+        write_files(root, {
+            "main.c": (
+                '#include <stdio.h>\n#include "star.h"\n'
+                'int main(void) { printf("%d\\n", base_v() + dyn_v()); return 0; }\n'
+            ),
+            "BUILD.gn": 'gnb_package("star") {}\n\nexecutable("app") {\n'
+                        '  sources = [ "main.c" ]\n  deps = [ ":star" ]\n}\n',
+        })
+        code, _, err = gnb(capsys, "config", "out", "-b", root)
+        assert code == 0, err
+        link = link_of(work)
+        assert "libdyn.so" in link and "base.o" not in link
+        build(capsys, work / "out")  # would be "multiple definition of base_v"
+
+    def test_two_complete_archives_sharing_a_source_set_stay_allowed(
+        self, capsys, work
+    ):
+        """Two complete archives both carry the same source_set's object; only one linker
+        member is ever taken, so exporting both must not be refused."""
+        root = write_project(work / "app", "[versions.default.deps.star]\n")
+        write_files(root / "third_party" / "star", {
+            "BUILD.gn": (
+                'config("star_public") { include_dirs = [ "include" ] }\n'
+                'source_set("base") { sources = [ "base.c" ]\n'
+                '  public_configs = [ ":star_public" ]\n}\n'
+                'static_library("f1") {\n  complete_static_lib = true\n'
+                '  sources = [ "a.c" ]\n  deps = [ ":base" ]\n'
+                '  public_configs = [ ":star_public" ]\n}\n'
+                'static_library("f2") {\n  complete_static_lib = true\n'
+                '  sources = [ "b.c" ]\n  deps = [ ":base" ]\n'
+                '  public_configs = [ ":star_public" ]\n}\n'
+            ),
+            "include/star.h": "int a_v(void); int b_v(void); int base_v(void);\n",
+            "base.c": "int base_v(void) { return 3; }\n",
+            "a.c": "extern int base_v(void); int a_v(void) { return base_v() + 1; }\n",
+            "b.c": "extern int base_v(void); int b_v(void) { return base_v() + 2; }\n",
+        })
+        write_recipe(root / "packages", "star", {"1.0.0": ""},
+                     url=str(root / "third_party" / "star"),
+                     extra='[versions.default.exports]\nlibs = ["f1", "f2"]\n')
+        write_files(root, {
+            "main.c": (
+                '#include <stdio.h>\n#include "star.h"\n'
+                'int main(void) { printf("%d\\n", a_v() + b_v()); return 0; }\n'
+            ),
+            "BUILD.gn": 'gnb_package("star") {}\n\nexecutable("app") {\n'
+                        '  sources = [ "main.c" ]\n  deps = [ ":star" ]\n}\n',
+        })
+        code, _, err = gnb(capsys, "config", "out", "-b", root)
+        assert code == 0, err
+        build(capsys, work / "out")
+        assert program(work / "out") == "9"
+
     def test_exporting_an_archive_and_an_object_it_carries_is_refused(
         self, capsys, work
     ):
@@ -2628,3 +2706,36 @@ group("default") {
         components = document["components"]
         assert set(components) == {"vendor", "default"}
         assert "out/packages" not in cps_text and "out/interfaces" not in cps_text
+
+    def test_two_exports_linking_one_object_are_refused(self, capsys, work):
+        """A prebuilt package names object files directly; two exported components naming
+        the same one would define its symbols twice."""
+        sdk = work / "sdk"
+        write_files(sdk, {
+            "include/vendor.h": "int vendor_value(void);\n",
+            "vendor.c": "int vendor_value(void) { return 7; }\n",
+        })
+        subprocess.run(["cc", "-c", sdk / "vendor.c", "-o", sdk / "vendor.o"], check=True)
+        root = write_project(work / "app", "[versions.default.deps.vendor]\n")
+        write_files(root / "packages" / "v" / "vendor", {
+            "gnb.toml": (
+                'name = "vendor"\nkind = "library"\n'
+                f'[versions.default]\nurl = "{sdk}"\n[versions."1.0.0"]\n'
+            ),
+            "BUILD.gn": (
+                'config("a_public") {\n  include_dirs = [ "${srcdir}/include" ]\n'
+                '  libs = [ "${srcdir}/vendor.o" ]\n}\n'
+                'config("b_public") {\n  libs = [ "${srcdir}/vendor.o" ]\n}\n'
+                'group("a") { public_configs = [ ":a_public" ] }\n'
+                'group("b") { public_configs = [ ":b_public" ] }\n'
+                'group("default") { public_deps = [ ":a", ":b" ] }\n'
+            ),
+        })
+        write_files(root, {
+            "main.c": self.MAIN,
+            "BUILD.gn": 'gnb_package("vendor") {}\n\nexecutable("app") {\n'
+                        '  sources = [ "main.c" ]\n  deps = [ ":vendor" ]\n}\n',
+        })
+        code, _, err = gnb(capsys, "config", "out", "-b", root)
+        assert code == 2
+        assert "'a'" in err and "'b'" in err and "vendor.o" in err

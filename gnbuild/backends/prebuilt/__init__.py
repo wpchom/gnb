@@ -134,6 +134,7 @@ class PrebuiltBackend(ExternalBackend):
                 f"package {name!r}: `{DEFAULT_TARGET}` names {', '.join(missing)}, which are "
                 f"not GN targets of {root} (it has {', '.join(sorted(targets)) or 'none'})"
             )
+        self._gn_backend._check_export_objects(name, node, targets, exports)
         return Interface(targets, exports)
 
     def _default_members(self, described: dict, name: str) -> list[str]:
