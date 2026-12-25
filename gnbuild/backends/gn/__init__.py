@@ -160,19 +160,14 @@ class GNBackend(ExternalBackend):
             label: found for label, found in described.items()
             if label.startswith("//") and not self._forwards_to_another_package(found)
         }
-        targets = {
-            safe_name(label.rsplit(":", 1)[-1]): self._target_of(
-                node, root, label, found, own
-            )
-            for label, found in sorted(own.items())
-        }
-        self._drop_absorbed(node, targets)
+        targets = self._named_targets(name, node, root, described, own)
+        self._drop_absorbed(node, root, targets, own)
         if node.is_project:
             # the project registers nothing and exports nothing: `introspect` is only asked
             # for the files its own ninja builds (`ExternalBackend.build`)
             return Interface(targets, [])
         declared = self.declared_libs(node)
-        exports = [safe_name(item) for item in declared] or [safe_name(name)]
+        exports = [self._label_name(item) for item in declared] or [safe_name(name)]
         missing = [target for target in exports if target not in targets]
         if missing:
             raise GnbError(
@@ -223,7 +218,7 @@ class GNBackend(ExternalBackend):
         for key in ("cflags", *LANGUAGE_FIELDS):
             cflags += [item for item in fields[key] if item not in cflags]
         return TargetInterface(
-            name=safe_name(label.rsplit(":", 1)[-1]),
+            name=self._label_name(label),
             artifact=artifact,
             include_dirs=[
                 self._config_path(root, item) for item in fields["include_dirs"]
@@ -242,21 +237,47 @@ class GNBackend(ExternalBackend):
                 self._config_path(root, item) for item in libs
             ] + extras,
             link_deps=[
-                safe_name(dep.rsplit(":", 1)[-1]) for dep in found.get("deps") or []
+                self._label_name(dep) for dep in found.get("deps") or []
                 if dep in described
             ],
         )
 
-    def _drop_absorbed(self, node: PackageNode, targets: dict) -> None:
-        """Stop a consumer from linking objects a `complete_static_lib` archive already carries.
+    def _named_targets(
+        self, name: str, node: PackageNode, root: Path, described: dict, own: dict
+    ) -> dict[str, TargetInterface]:
+        """This package's own targets, keyed by their gnb name; two labels that map to the
+        same name are refused rather than one silently winning."""
+        targets: dict[str, TargetInterface] = {}
+        labels: dict[str, str] = {}
+        for label, found in sorted(own.items()):
+            target = self._label_name(label)
+            if target in targets:
+                raise GnbError(
+                    f"package {name!r}: {labels[target]!r} and {label!r} both map to the "
+                    f"GN target name {target!r}; rename one of them"
+                )
+            targets[target] = self._target_of(node, root, label, found, own)
+            labels[target] = label
+        return targets
+
+    def _drop_absorbed(
+        self, node: PackageNode, root: Path, targets: dict, described: dict
+    ) -> None:
+        """Stop a consumer from linking what a `complete_static_lib` archive already carries.
 
         GN links such an archive alone; the objects of its own dependencies are inside it, so a
-        consumer must not link them again. They leave that archive's `link_deps` (and with it the
-        registration's `public_deps`), which is what puts their configs, and their object files,
-        on a consumer's link line. It is per archive: a package may build a plain archive beside
-        a complete one, and a plain archive carries none of its dependencies.
+        consumer must not link them again. Everything the archive carries is flattened out of
+        its `link_deps` — groups and non-complete archives along with their `source_set`s — and
+        the requirements their public configs added to the archive move onto the archive itself.
+        What the archive does not carry (another archive, a shared library) stays as a direct
+        dependency, so one child outside the archive does not drag the absorbed ones back in.
+        It is per archive: the same group keeps answering a plain archive beside a complete one.
         """
         build = Path(node.builddir)
+        objects = {
+            self._label_name(label): self._own_objects(root, build, found)
+            for label, found in described.items()
+        }
         for target in targets.values():
             rel = self._own_relative(target.artifact, build)
             if rel is None or not rel.endswith(".a"):
@@ -264,38 +285,87 @@ class GNBackend(ExternalBackend):
             inside = self._archive_objects(node, rel)
             if not inside:
                 continue
-            target.link_deps = [
-                dep for dep in target.link_deps
-                if not self._carried(targets, dep, inside, build)
-            ]
+            kept: list[str] = []
+            expanded: set[str] = set()
+            # (name, path from the archive to it): an explicit stack, so a deep chain of
+            # groups never hits the recursion limit
+            stack = [(dep, frozenset()) for dep in reversed(target.link_deps)]
+            while stack:
+                dep, path = stack.pop()
+                if dep == target.name or dep in path:
+                    self._keep_dep(target, targets, dep, kept)  # a cycle: leave the edge
+                    continue
+                if dep in expanded:
+                    continue
+                candidate = targets.get(dep)
+                if candidate is None:
+                    self._keep_dep(target, targets, dep, kept)
+                    continue
+                own_objects = objects.get(dep, [])
+                if not own_objects and candidate.artifact:
+                    # a prebuilt file or an archive with no sources: not ours to absorb
+                    self._keep_dep(target, targets, dep, kept)
+                    continue
+                if any(item not in inside for item in own_objects):
+                    # compiles an object the archive does not carry
+                    self._keep_dep(target, targets, dep, kept)
+                    continue
+                # everything it links is inside the archive (a group has nothing of its own):
+                # its requirements move up and its children are decided one by one
+                self._merge_absorbed(target, candidate, inside, build)
+                expanded.add(dep)
+                stack.extend(
+                    (child, path | {dep}) for child in reversed(candidate.link_deps)
+                )
+            target.link_deps = kept
 
-    def _carried(
-        self, targets: dict, name: str, inside: set[str], build: Path,
-        seen: frozenset[str] = frozenset(),
-    ) -> bool:
-        """Whether everything `name` links is already inside the archive.
+    @staticmethod
+    def _keep_dep(
+        target: TargetInterface, targets: dict, dep: str, kept: list[str]
+    ) -> None:
+        if dep not in kept and targets.get(dep) is not None:
+            kept.append(dep)
 
-        An aggregating `group` (and an empty `source_set`) links no file of its own: it is
-        carried when every dependency it links is. A target that links something other than
-        an own object — another archive, a system library, an unknown name — or sits on a
-        cycle is not, so the group is kept.
-        """
-        target = targets.get(name)
-        if target is None or name in seen:
-            return False
-        items = [item for item in (target.artifact, *target.libs) if item]
-        objects = [
-            rel for item in items
-            if (rel := self._own_relative(item, build)) is not None and rel.endswith(".o")
-        ]
-        if objects:
-            return all(item in inside for item in objects)
-        if items or not target.link_deps:
-            return False
-        return all(
-            self._carried(targets, dep, inside, build, seen | {name})
-            for dep in target.link_deps
-        )
+    def _own_objects(self, root: Path, build: Path, found: dict) -> list[str]:
+        """The object files one GN target compiles, relative to the build directory."""
+        found_objects: list[str] = []
+        for items in (found.get("source_outputs") or {}).values():
+            for item in items:
+                rel = self._own_relative(self._absolute_path(build, root, item), build)
+                if rel is not None and rel.endswith(".o") and rel not in found_objects:
+                    found_objects.append(rel)
+        return found_objects
+
+    @staticmethod
+    def _merge_absorbed(
+        target: TargetInterface, absorbed: TargetInterface, inside: set[str], build: Path
+    ) -> None:
+        """What a removed dependency's public configs added to `target`, kept on it."""
+        for key in ("include_dirs", "defines", "cflags", "ldflags", "lib_dirs",
+                    "frameworks", "weak_frameworks", "framework_dirs"):
+            current = getattr(target, key)
+            for item in getattr(absorbed, key):
+                if item not in current:
+                    current.append(item)
+        for item in absorbed.libs:
+            if item == absorbed.artifact:
+                continue
+            rel = GNBackend._own_relative(item, build)
+            if rel is not None and rel.endswith(".o") and rel in inside:
+                continue  # the target's own object, already inside the archive
+            if item not in target.libs:
+                target.libs.append(item)
+
+    @staticmethod
+    def _label_name(label: str) -> str:
+        """A GN target's name in gnb's registration: the label's target part, prefixed by its
+        directory under the package when it is not the root one (`//a:base` -> `a_base`)."""
+        path = label[len("//"):] if label.startswith("//") else label
+        if ":" in path:
+            directory, target = path.rsplit(":", 1)
+        else:
+            directory, _, target = path.rpartition("/")
+        return safe_name(f"{directory}_{target}" if directory else target)
 
     @staticmethod
     def _own_relative(path: str, build: Path) -> str | None:
@@ -380,9 +450,7 @@ class GNBackend(ExternalBackend):
         `include_dirs` and `libs` hold `//x` (under the package's root), an absolute path,
         a `-` switch, or a bare name GN links as `-l<name>` (`m`, `SDL2`) — the last three
         are passed on unchanged."""
-        if item.startswith("//"):
-            return str((root / item[2:]).resolve())
-        return item
+        return GNBackend._absolute_path(root, root, item) if item.startswith("//") else item
 
     def _gn(self, args: list[str], root: Path, dotfile: Path, where: str) -> str:
         # The root becomes part of GN's own `ninja` regeneration rule verbatim; a path

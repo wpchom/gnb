@@ -175,6 +175,17 @@ defines = ["FROM_PIN"]
         with pytest.raises(GnbError, match="no version matching"):
             inputs.select_version(tp.load_recipe(tmp_path / "l" / "lib"), "^9")
 
+    def test_resolve_version_reports_a_broken_default_pin(self, tmp_path):
+        """A recipe's top-level `version` is a pin a plain dependency selects; one naming no
+        version is an error here, as it is in the solver."""
+        write_recipe(tmp_path, "lib", {"1.0.0": "", "2.0.0": ""})
+        path = tmp_path / "l" / "lib" / "gnb.toml"
+        path.write_text(
+            path.read_text().replace('name = "lib"\n', 'name = "lib"\nversion = "3.0.0"\n', 1)
+        )
+        with pytest.raises(GnbError, match="default version pin '3.0.0'"):
+            inputs.select_version(tp.load_recipe(tmp_path / "l" / "lib"), "")
+
     def test_the_license_is_read_and_defaults_to_none(self, tmp_path):
         write_recipe(tmp_path, "lib", {"1.0.0": ""})
         assert tp.load_recipe(tmp_path / "l" / "lib").license == ""

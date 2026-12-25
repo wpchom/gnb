@@ -121,7 +121,12 @@ def select_version(
     """Select the version satisfying `spec` ("" = a plain dependency: the recipe's top-level
     `version` pin when it names one, else the newest) and overlay its recipe pin."""
     keys = [key for key in recipe.versions if key != "default"]
-    if spec == "" and recipe.version and recipe.version in keys:
+    if spec == "" and recipe.version:
+        if recipe.version not in keys:
+            raise GnbError(
+                f"{recipe.name}: default version pin {recipe.version!r} is not one of "
+                f"{', '.join(sorted(keys)) or 'its versions'}"
+            )
         key = recipe.version
     else:
         try:

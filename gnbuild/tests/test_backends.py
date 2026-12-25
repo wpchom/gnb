@@ -1080,6 +1080,158 @@ class TestGNPackage:
         build(capsys, work / "out")  # would be "multiple definition" otherwise
         assert program(work / "out") == "3"
 
+    def test_a_complete_archive_keeps_the_requirements_of_what_it_took(
+        self, capsys, work
+    ):
+        """An absorbed source_set's public configs added a define and a link flag to the
+        archive; removing the dependency edge keeps them on the archive's consumers."""
+        root = write_project(work / "app", "[versions.default.deps.star]\n")
+        write_files(root / "third_party" / "star", {
+            "BUILD.gn": (
+                'config("star_public") { include_dirs = [ "include" ] }\n'
+                'config("base_public") { defines = [ "BASE_ONLY=1" ] libs = [ "m" ] }\n'
+                'source_set("base") { sources = [ "base.c" ]\n'
+                '  public_configs = [ ":base_public" ]\n}\n'
+                'static_library("star") {\n  complete_static_lib = true\n'
+                '  deps = [ ":base" ]\n  public_configs = [ ":star_public" ]\n}\n'
+            ),
+            "include/star.h": "int star_level(void);\n",
+            "base.c": "int star_level(void) { return 3; }\n",
+        })
+        write_recipe(root / "packages", "star", {"1.0.0": ""},
+                     url=str(root / "third_party" / "star"),
+                     extra='[versions.default.exports]\nlibs = ["star"]\n')
+        write_files(root, {
+            "main.c": (
+                '#include <stdio.h>\n#include "star.h"\n#ifndef BASE_ONLY\n'
+                '#error "a define the absorbed source_set asked for is gone"\n#endif\n'
+                'int main(void) { printf("%d\\n", star_level()); return 0; }\n'
+            ),
+            "BUILD.gn": 'gnb_package("star") {}\n\nexecutable("app") {\n'
+                        '  sources = [ "main.c" ]\n  deps = [ ":star" ]\n}\n',
+        })
+        assert gnb(capsys, "config", "out", "-b", root)[0] == 0
+        build(capsys, work / "out")
+        assert program(work / "out") == "3"
+
+    def test_a_group_with_one_dep_outside_the_archive_still_loses_the_absorbed_ones(
+        self, capsys, work
+    ):
+        """A `group` aggregates a source_set (inside the archive) and a plain archive (not
+        inside it): the source_set must leave the group's link deps, or its object is linked
+        twice, while the plain archive stays."""
+        root = write_project(work / "app", "[versions.default.deps.star]\n")
+        write_files(root / "third_party" / "star", {
+            "BUILD.gn": (
+                'config("star_public") { include_dirs = [ "include" ] }\n'
+                'config("base_public") { defines = [ "BASE_ONLY=1" ] }\n'
+                'source_set("base") { sources = [ "base.c" ]\n'
+                '  public_configs = [ ":base_public" ]\n}\n'
+                'static_library("core") { sources = [ "core.c" ]\n'
+                '  public_configs = [ ":star_public" ]\n}\n'
+                'group("settings") { deps = [ ":base", ":core" ] }\n'
+                'static_library("star") {\n  complete_static_lib = true\n'
+                '  sources = [ "star.c" ]\n  deps = [ ":settings" ]\n'
+                '  public_configs = [ ":star_public" ]\n}\n'
+            ),
+            "include/star.h": "int base_v(void); int core_v(void);\n",
+            "base.c": "int base_v(void) { return 1; }\n",
+            "core.c": "int core_v(void) { return 2; }\n",
+            "star.c": "\n",
+        })
+        write_recipe(root / "packages", "star", {"1.0.0": ""},
+                     url=str(root / "third_party" / "star"),
+                     extra='[versions.default.exports]\nlibs = ["star"]\n')
+        write_files(root, {
+            "main.c": (
+                '#include <stdio.h>\n#include "star.h"\n#ifndef BASE_ONLY\n'
+                '#error "a define the absorbed source_set asked for is gone"\n#endif\n'
+                'int main(void) { printf("%d\\n", base_v() + core_v()); return 0; }\n'
+            ),
+            "BUILD.gn": 'gnb_package("star") {}\n\nexecutable("app") {\n'
+                        '  sources = [ "main.c" ]\n  deps = [ ":star" ]\n}\n',
+        })
+        assert gnb(capsys, "config", "out", "-b", root)[0] == 0
+        build(capsys, work / "out")  # "multiple definition of base_v" otherwise
+        assert program(work / "out") == "3"
+
+    def test_same_named_targets_in_two_subdirectories_stay_two(
+        self, capsys, work
+    ):
+        """A package's targets live in subdirectories (`//a:base`, `//b:base`): both are
+        exported and linked, not collapsed into one."""
+        root = write_project(work / "app", "[versions.default.deps.star]\n")
+        write_files(root / "third_party" / "star", {
+            "BUILD.gn": (
+                'config("star_public") { include_dirs = [ "include" ] }\n'
+                'group("star") { public_deps = [ "//a:base", "//b:base" ] }\n'
+            ),
+            "include/star.h": "int a_v(void); int b_v(void);\n",
+            "a/BUILD.gn": (
+                'source_set("base") { sources = [ "a.c" ]\n'
+                '  public_configs = [ "//:star_public" ]\n}\n'
+            ),
+            "a/a.c": "int a_v(void) { return 1; }\n",
+            "b/BUILD.gn": (
+                'source_set("base") { sources = [ "b.c" ]\n'
+                '  public_configs = [ "//:star_public" ]\n}\n'
+            ),
+            "b/b.c": "int b_v(void) { return 2; }\n",
+        })
+        write_recipe(root / "packages", "star", {"1.0.0": ""},
+                     url=str(root / "third_party" / "star"),
+                     extra='[versions.default.exports]\nlibs = ["star"]\n')
+        write_files(root, {
+            "main.c": (
+                '#include <stdio.h>\n#include "star.h"\n'
+                'int main(void) { printf("%d\\n", a_v() + b_v()); return 0; }\n'
+            ),
+            "BUILD.gn": 'gnb_package("star") {}\n\nexecutable("app") {\n'
+                        '  sources = [ "main.c" ]\n  deps = [ ":star" ]\n}\n',
+        })
+        assert gnb(capsys, "config", "out", "-b", root)[0] == 0
+        registered = (work / "out" / "packages" / "star" / "BUILD.gn").read_text()
+        assert 'group("a_base")' in registered and 'group("b_base")' in registered
+        build(capsys, work / "out")
+        assert program(work / "out") == "3"
+
+    def test_a_very_deep_chain_of_groups_is_absorbed_without_recursion(
+        self, capsys, work
+    ):
+        """`_drop_absorbed` walks the dependency graph on an explicit stack: a thousand
+        chained groups under a complete archive configure and build."""
+        root = write_project(work / "app", "[versions.default.deps.star]\n")
+        chain = "".join(
+            f'group("g{i}") {{ deps = [ ":{"g" + str(i - 1) if i else "base"}" ] }}\n'
+            for i in range(1000)
+        )
+        write_files(root / "third_party" / "star", {
+            "BUILD.gn": (
+                'config("star_public") { include_dirs = [ "include" ] }\n'
+                'source_set("base") { sources = [ "base.c" ]\n'
+                '  public_configs = [ ":star_public" ]\n}\n'
+                + chain +
+                'static_library("star") {\n  complete_static_lib = true\n'
+                '  deps = [ ":g999" ]\n  public_configs = [ ":star_public" ]\n}\n'
+            ),
+            "include/star.h": "int star_level(void);\n",
+            "base.c": "int star_level(void) { return 3; }\n",
+        })
+        write_recipe(root / "packages", "star", {"1.0.0": ""},
+                     url=str(root / "third_party" / "star"),
+                     extra='[versions.default.exports]\nlibs = ["star"]\n')
+        write_files(root, {
+            "main.c": STAR_MAIN,
+            "BUILD.gn": 'gnb_package("star") {}\n\nexecutable("app") {\n'
+                        '  sources = [ "main.c" ]\n  deps = [ ":star" ]\n}\n',
+        })
+        assert gnb(capsys, "config", "out", "-b", root)[0] == 0
+        registered = (work / "out" / "packages" / "star" / "BUILD.gn").read_text()
+        group = registered[registered.index('group("star") {'):]
+        assert '":g999"' not in group.split("\n}")[0]
+        build(capsys, work / "out")
+        assert program(work / "out") == "3"
+
     def test_a_target_does_not_publish_what_a_package_dependency_published(
         self, capsys, work
     ):

@@ -39,7 +39,7 @@ from ... import GnbError, utils
 from ...plan.nodes import PackageNode
 from ..external import ExternalBackend
 from ..gn import GNBackend, PACKAGE_DOTFILE
-from ..interface import DEFAULT_TARGET, Interface, safe_name
+from ..interface import DEFAULT_TARGET, Interface
 
 BUILD_FILE = "BUILD.gn"
 # what a package's BUILD.gn may name of the plan
@@ -125,12 +125,7 @@ class PrebuiltBackend(ExternalBackend):
             raise GnbError(f"package {name!r}: not generated; run `gnb config` again")
         described = self._gn_backend.read_ide_targets(name, node.builddir)
         root = self.package_dir(name)
-        targets = {
-            safe_name(label.rsplit(":", 1)[-1]): self._gn_backend._target_of(
-                node, root, label, found, described
-            )
-            for label, found in sorted(described.items())
-        }
+        targets = self._gn_backend._named_targets(name, node, root, described, described)
         exports = self._default_members(described, name)
         missing = [target for target in exports if target not in targets]
         if missing:
@@ -140,8 +135,7 @@ class PrebuiltBackend(ExternalBackend):
             )
         return Interface(targets, exports)
 
-    @staticmethod
-    def _default_members(described: dict, name: str) -> list[str]:
+    def _default_members(self, described: dict, name: str) -> list[str]:
         """The `default` group's `public_deps`, as the package's export list."""
         found = described.get(f"//:{DEFAULT_TARGET}") or described.get(DEFAULT_TARGET)
         if not found:
@@ -149,7 +143,7 @@ class PrebuiltBackend(ExternalBackend):
                 f"package {name!r}: its {BUILD_FILE} names no `{DEFAULT_TARGET}` group; "
                 "one names what the package exports"
             )
-        return [safe_name(dep.rsplit(":", 1)[-1]) for dep in found.get("deps") or []]
+        return [self._gn_backend._label_name(dep) for dep in found.get("deps") or []]
 
     def refresh(self, name: str, node: PackageNode) -> None:
         """Forget what `gn gen`/`gn desc` answered; the next `gnb config` asks again."""

@@ -386,6 +386,13 @@ class TestWriteAndLoad:
             plan.write()
         assert path.read_text() == text
 
+    def test_the_project_directory_cannot_be_the_output_directory(self, app, tmp_path):
+        """`gnb config . -b .` would write a wildcard `.gitignore` into the project and GN
+        refuses to build there anyway: refuse it before touching anything."""
+        with pytest.raises(GnbError, match="is the project directory"):
+            Plan.create(app, app, cache=tmp_path / "cache")
+        assert not (app / ".gitignore").exists()
+
     def test_symlink_is_refused(self, plan, tmp_path):
         plan.path.parent.mkdir()
         os.symlink(tmp_path / "elsewhere.json", plan.path)

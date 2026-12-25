@@ -158,6 +158,11 @@ class Plan:
             raise GnbError(f"project directory not found: {root}")
         if outdir.exists() and not outdir.is_dir():
             raise GnbError(f"output path is not a directory: {outdir}")
+        if outdir == root:
+            raise GnbError(
+                f"{outdir} is the project directory; an output directory must be another one "
+                "(GN cannot build where the sources are)"
+            )
         project = tomlparse.load_project(root)
         selected = tomlparse.load_profile(
             Path(profile).resolve() if profile is not None else None
