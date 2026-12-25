@@ -285,20 +285,15 @@ class GNBackend(ExternalBackend):
                 continue
             kept: list[str] = []
             expanded: set[str] = set()
-            # (name, path from the archive to it): an explicit stack, so a deep chain of
-            # groups never hits the recursion limit
-            stack = [(dep, frozenset()) for dep in reversed(target.link_deps)]
+            decided: set[str] = set()
+            # an explicit stack: a deep chain of groups never hits the recursion limit
+            stack = list(reversed(target.link_deps))
             while stack:
-                dep, path = stack.pop()
-                if dep == target.name or dep in path:
-                    self._keep_dep(target, targets, dep, kept)  # a cycle: leave the edge
+                dep = stack.pop()
+                if dep in decided:
                     continue
-                if dep in expanded:
-                    continue
-                candidate = targets.get(dep)
-                if candidate is None:
-                    self._keep_dep(target, targets, dep, kept)
-                    continue
+                decided.add(dep)
+                candidate = targets[dep]
                 own_objects = objects.get(dep)
                 if own_objects is None:
                     own_objects = objects[dep] = self._own_objects(
@@ -310,19 +305,17 @@ class GNBackend(ExternalBackend):
                     # produces a file without compiling objects (a prebuilt copy) stays.
                     kind = found_by_name.get(dep, {}).get("type")
                     if kind != "static_library" or not candidate.link_deps:
-                        self._keep_dep(target, targets, dep, kept)
+                        kept.append(dep)
                         continue
                 if any(item not in inside for item in own_objects):
                     # compiles an object the archive does not carry
-                    self._keep_dep(target, targets, dep, kept)
+                    kept.append(dep)
                     continue
                 # everything it links is inside the archive (a group has nothing of its own):
                 # its requirements move up and its children are decided one by one
                 self._merge_absorbed(target, candidate, inside, build)
                 expanded.add(dep)
-                stack.extend(
-                    (child, path | {dep}) for child in reversed(candidate.link_deps)
-                )
+                stack.extend(reversed(candidate.link_deps))
             target.link_deps = kept
             for name in kept:
                 dep = targets.get(name)
@@ -331,13 +324,6 @@ class GNBackend(ExternalBackend):
                 # A shared library links its dependencies into itself, and the archive
                 # carries the absorbed ones: a consumer must not get them again via `dep`.
                 dep.link_deps = [item for item in dep.link_deps if item not in expanded]
-
-    @staticmethod
-    def _keep_dep(
-        target: TargetInterface, targets: dict, dep: str, kept: list[str]
-    ) -> None:
-        if dep not in kept and targets.get(dep) is not None:
-            kept.append(dep)
 
     def _own_objects(self, root: Path, build: Path, found: dict) -> list[str]:
         """The object files one GN target compiles, relative to the build directory."""
@@ -361,8 +347,6 @@ class GNBackend(ExternalBackend):
                 if item not in current:
                     current.append(item)
         for item in absorbed.libs:
-            if item == absorbed.artifact:
-                continue
             rel = GNBackend._own_relative(item, build)
             if rel is not None and rel.endswith(".o") and rel in inside:
                 continue  # the target's own object, already inside the archive

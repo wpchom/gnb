@@ -1192,6 +1192,44 @@ class TestGNPackage:
         build(capsys, work / "out")  # would be "multiple definition of star_level"
         assert program(work / "out") == "3"
 
+    def test_a_complete_archive_keeps_a_dep_that_produces_no_objects(
+        self, capsys, work
+    ):
+        """A dependency that produces a file without compiling objects (here an empty
+        `static_library` and a `copy`) is not part of the archive: it stays a direct
+        dependency instead of being silently dropped."""
+        root = write_project(work / "app", "[versions.default.deps.star]\n")
+        write_files(root / "third_party" / "star", {
+            "BUILD.gn": (
+                'config("star_public") { include_dirs = [ "include" ] }\n'
+                'source_set("base") { sources = [ "base.c" ]\n'
+                '  public_configs = [ ":star_public" ]\n}\n'
+                'static_library("empty") {}\n'
+                'copy("cp") { sources = [ "base.c" ] outputs = [ "$root_out_dir/cp.c" ] }\n'
+                'group("settings") { deps = [ ":base", ":empty", ":cp" ] }\n'
+                'static_library("star") {\n  complete_static_lib = true\n'
+                '  deps = [ ":settings" ]\n  public_configs = [ ":star_public" ]\n}\n'
+            ),
+            "include/star.h": "int star_level(void);\n",
+            "base.c": "int star_level(void) { return 3; }\n",
+        })
+        write_recipe(root / "packages", "star", {"1.0.0": ""},
+                     url=str(root / "third_party" / "star"),
+                     extra='[versions.default.exports]\nlibs = ["star"]\n')
+        write_files(root, {
+            "main.c": STAR_MAIN,
+            "BUILD.gn": 'gnb_package("star") {}\n\nexecutable("app") {\n'
+                        '  sources = [ "main.c" ]\n  deps = [ ":star" ]\n}\n',
+        })
+        assert gnb(capsys, "config", "out", "-b", root)[0] == 0
+        registered = (work / "out" / "packages" / "star" / "BUILD.gn").read_text()
+        group = registered[registered.index('group("star") {'):]
+        assert '":empty"' in group.split("\n}")[0]
+        assert '":cp"' in group.split("\n}")[0]
+        assert '":base"' not in group.split("\n}")[0]
+        build(capsys, work / "out")
+        assert program(work / "out") == "3"
+
     def test_a_complete_archive_whose_group_keeps_a_shared_library_does_not_repeat_its_objects(
         self, capsys, work
     ):
@@ -1300,6 +1338,38 @@ class TestGNPackage:
         assert code == 2
         assert "'star'" in err and "'base'" in err and "base.o" in err
 
+    def test_one_export_linking_an_object_twice_is_refused(self, capsys, work):
+        """A shared library kept beside the archive, whose own public config names an
+        object the archive carries: one export, one definition, twice on the link line."""
+        root = write_project(work / "app", "[versions.default.deps.star]\n")
+        write_files(root / "third_party" / "star", {
+            "BUILD.gn": (
+                'config("star_public") { include_dirs = [ "include" ] }\n'
+                'config("dyn_public") { libs = [ "${root_out_dir}/obj/base.o" ] }\n'
+                'source_set("base") { sources = [ "base.c" ]\n'
+                '  public_configs = [ ":star_public" ]\n}\n'
+                'shared_library("dyn") { sources = [ "dyn.c" ]\n'
+                '  deps = [ ":base" ]\n  public_configs = [ ":dyn_public" ]\n}\n'
+                'group("settings") { deps = [ ":base", ":dyn" ] }\n'
+                'static_library("star") {\n  complete_static_lib = true\n'
+                '  deps = [ ":settings" ]\n  public_configs = [ ":star_public" ]\n}\n'
+            ),
+            "include/star.h": "int base_v(void); int dyn_v(void);\n",
+            "base.c": "int base_v(void) { return 1; }\n",
+            "dyn.c": "int dyn_v(void) { return 2; }\n",
+        })
+        write_recipe(root / "packages", "star", {"1.0.0": ""},
+                     url=str(root / "third_party" / "star"),
+                     extra='[versions.default.exports]\nlibs = ["star"]\n')
+        write_files(root, {
+            "main.c": '#include "star.h"\nint main(void) { return base_v() + dyn_v(); }\n',
+            "BUILD.gn": 'gnb_package("star") {}\n\nexecutable("app") {\n'
+                        '  sources = [ "main.c" ]\n  deps = [ ":star" ]\n}\n',
+        })
+        code, _, err = gnb(capsys, "config", "out", "-b", root)
+        assert code == 2
+        assert "export 'star' links obj/base.o twice" in err
+
     def test_two_exports_sharing_one_source_set_stay_allowed(self, capsys, work):
         """Two archives that both link the same source_set get that object once on a
         consumer's link line (GN dedups the group), so exporting both is fine."""
@@ -1401,6 +1471,44 @@ class TestGNPackage:
         assert gnb(capsys, "config", "out", "-b", root)[0] == 0
         registered = (work / "out" / "packages" / "star" / "BUILD.gn").read_text()
         assert 'group("a_base")' in registered and 'group("b_base")' in registered
+        build(capsys, work / "out")
+        assert program(work / "out") == "3"
+
+    def test_a_source_set_reached_through_two_groups_is_added_once(
+        self, capsys, work
+    ):
+        """Two groups under a complete archive both link one source_set: it is absorbed
+        once and its public config is merged once, however many paths reach it."""
+        root = write_project(work / "app", "[versions.default.deps.star]\n")
+        write_files(root / "third_party" / "star", {
+            "BUILD.gn": (
+                'config("star_public") { include_dirs = [ "include" ] }\n'
+                'config("base_public") { defines = [ "BASE_ONLY=1" ] }\n'
+                'source_set("base") { sources = [ "base.c" ]\n'
+                '  public_configs = [ ":base_public" ]\n}\n'
+                'group("g1") { deps = [ ":base" ] }\n'
+                'group("g2") { deps = [ ":base" ] }\n'
+                'group("settings") { deps = [ ":g1", ":g2" ] }\n'
+                'static_library("star") {\n  complete_static_lib = true\n'
+                '  deps = [ ":settings" ]\n  public_configs = [ ":star_public" ]\n}\n'
+            ),
+            "include/star.h": "int star_level(void);\n",
+            "base.c": "int star_level(void) { return 3; }\n",
+        })
+        write_recipe(root / "packages", "star", {"1.0.0": ""},
+                     url=str(root / "third_party" / "star"),
+                     extra='[versions.default.exports]\nlibs = ["star"]\n')
+        write_files(root, {
+            "main.c": STAR_MAIN,
+            "BUILD.gn": 'gnb_package("star") {}\n\nexecutable("app") {\n'
+                        '  sources = [ "main.c" ]\n  deps = [ ":star" ]\n}\n',
+        })
+        assert gnb(capsys, "config", "out", "-b", root)[0] == 0
+        registered = (work / "out" / "packages" / "star" / "BUILD.gn").read_text()
+        group = registered[registered.index('group("star") {'):]
+        for dep in ('":g1"', '":g2"', '":base"'):
+            assert dep not in group.split("\n}")[0]
+        assert registered.count("BASE_ONLY") == 1
         build(capsys, work / "out")
         assert program(work / "out") == "3"
 
