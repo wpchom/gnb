@@ -156,11 +156,8 @@ class GNBackend(ExternalBackend):
         # whose only requirements are another package's files; those are gnb's, not this
         # package's interface. A package's own target either builds something or asks
         # something of its consumers, never *only* forwards to another package.
-        own = {
-            label: found for label, found in described.items()
-            if label.startswith("//") and not self._forwards_to_another_package(found)
-        }
-        targets = self._named_targets(name, node, root, described, own)
+        own = self._own_targets(described)
+        targets = self._named_targets(name, node, root, own)
         self._drop_absorbed(node, root, targets, own)
         if node.is_project:
             # the project registers nothing and exports nothing: `introspect` is only asked
@@ -174,6 +171,7 @@ class GNBackend(ExternalBackend):
                 f"package {name!r}: exports libs {', '.join(missing)} are not GN targets of "
                 f"{root} (it has {', '.join(sorted(targets)) or 'none'})"
             )
+        self._check_export_objects(name, node, targets, exports)
         return Interface(targets, exports)
 
     def _target_of(
@@ -243,7 +241,7 @@ class GNBackend(ExternalBackend):
         )
 
     def _named_targets(
-        self, name: str, node: PackageNode, root: Path, described: dict, own: dict
+        self, name: str, node: PackageNode, root: Path, own: dict
     ) -> dict[str, TargetInterface]:
         """This package's own targets, keyed by their gnb name; two labels that map to the
         same name are refused rather than one silently winning."""
@@ -274,10 +272,10 @@ class GNBackend(ExternalBackend):
         It is per archive: the same group keeps answering a plain archive beside a complete one.
         """
         build = Path(node.builddir)
-        objects = {
-            self._label_name(label): self._own_objects(root, build, found)
-            for label, found in described.items()
+        found_by_name = {
+            self._label_name(label): found for label, found in described.items()
         }
+        objects: dict[str, list[str]] = {}
         for target in targets.values():
             rel = self._own_relative(target.artifact, build)
             if rel is None or not rel.endswith(".a"):
@@ -301,11 +299,19 @@ class GNBackend(ExternalBackend):
                 if candidate is None:
                     self._keep_dep(target, targets, dep, kept)
                     continue
-                own_objects = objects.get(dep, [])
+                own_objects = objects.get(dep)
+                if own_objects is None:
+                    own_objects = objects[dep] = self._own_objects(
+                        root, build, found_by_name.get(dep, {})
+                    )
                 if not own_objects and candidate.artifact:
-                    # a prebuilt file or an archive with no sources: not ours to absorb
-                    self._keep_dep(target, targets, dep, kept)
-                    continue
+                    # A static_library with no sources of its own is a wrapper archive: GN
+                    # gives it no objects, only its dependencies'. Anything else that
+                    # produces a file without compiling objects (a prebuilt copy) stays.
+                    kind = found_by_name.get(dep, {}).get("type")
+                    if kind != "static_library" or not candidate.link_deps:
+                        self._keep_dep(target, targets, dep, kept)
+                        continue
                 if any(item not in inside for item in own_objects):
                     # compiles an object the archive does not carry
                     self._keep_dep(target, targets, dep, kept)
@@ -355,6 +361,66 @@ class GNBackend(ExternalBackend):
                 continue  # the target's own object, already inside the archive
             if item not in target.libs:
                 target.libs.append(item)
+
+    def _check_export_objects(
+        self, name: str, node: PackageNode, targets: dict, exports: list[str],
+    ) -> None:
+        """A consumer must not link the same object twice through two exported targets.
+
+        A `complete_static_lib` archive carries its dependencies' objects; exporting a target
+        that links one of those objects beside the archive (or another complete archive that
+        carries it) would define it twice on the consumer's link line. Two exports sharing a
+        `source_set` dependency link it once (GN dedups the group); only two different
+        providers of one object file collide.
+        """
+        build = Path(node.builddir)
+        # object -> (provider, explicit, export): explicit is an object, not an archive
+        # member, so the linker always takes it; two archives sharing a member are fine.
+        seen: dict[str, tuple[str, bool, str]] = {}
+        for export in exports:
+            stack = [export]
+            visited: set[str] = set()
+            while stack:
+                item = stack.pop()
+                if item in visited:
+                    continue
+                visited.add(item)
+                target = targets[item]
+                rel = self._own_relative(target.artifact, build)
+                explicit: set[str] = set()
+                if rel is not None and rel.endswith(".a"):
+                    provider = f"archive {rel}"
+                    files = set(self._archive_objects(node, rel))
+                else:
+                    provider = f"target {item!r}"
+                    files = set()
+                for path in (target.artifact, *target.libs):
+                    found = self._own_relative(path, build)
+                    if found is not None and found.endswith(".o"):
+                        files.add(found)
+                        explicit.add(found)
+                for path in sorted(files):
+                    owner = seen.get(path)
+                    if (
+                        owner is not None and owner[0] != provider
+                        and (owner[1] or path in explicit)
+                    ):
+                        if owner[2] != export:
+                            what = (
+                                f"{owner[2]!r} and {export!r} both link {path} through "
+                                f"{owner[0]} and {provider}"
+                            )
+                        else:
+                            what = (
+                                f"export {export!r} links {path} twice through "
+                                f"{owner[0]} and {provider}"
+                            )
+                        raise GnbError(
+                            f"package {name!r}: {what}, so a consumer would define it twice; "
+                            f"export only one of them"
+                        )
+                    seen.setdefault(path, (provider, path in explicit, export))
+                stack.extend(reversed(target.link_deps))
 
     @staticmethod
     def _label_name(label: str) -> str:
@@ -410,6 +476,15 @@ class GNBackend(ExternalBackend):
             return False
         deps = found.get("deps") or []
         return bool(deps) and all(not dep.startswith("//") for dep in deps)
+
+    @staticmethod
+    def _own_targets(described: dict) -> dict:
+        """This package's own targets: labels of this package, never a forwarding group."""
+        return {
+            label: found for label, found in described.items()
+            if label.startswith("//")
+            and not GNBackend._forwards_to_another_package(found)
+        }
 
     def _target_paths(self, node: PackageNode, root: Path, found: dict, key: str) -> list[str]:
         """A field `gn gen --ide=json` reports once per target (`frameworks` and the like)."""

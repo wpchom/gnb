@@ -125,7 +125,8 @@ class PrebuiltBackend(ExternalBackend):
             raise GnbError(f"package {name!r}: not generated; run `gnb config` again")
         described = self._gn_backend.read_ide_targets(name, node.builddir)
         root = self.package_dir(name)
-        targets = self._gn_backend._named_targets(name, node, root, described, described)
+        own = self._gn_backend._own_targets(described)
+        targets = self._gn_backend._named_targets(name, node, root, own)
         exports = self._default_members(described, name)
         missing = [target for target in exports if target not in targets]
         if missing:

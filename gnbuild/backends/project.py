@@ -195,8 +195,8 @@ class OutputDir:
         `gnb_action`); its old `BUILD.gn`, `.cps`, `.pc` and build directory must not linger.
 
         Only a directory gnb wrote a registration into (one holding the `info.gni` that
-        `write_package_info` writes) is touched: the output directory may be the project
-        directory itself, whose `packages/` then also holds the recipes."""
+        `write_package_info` writes) is touched: an output directory of its own may also
+        hold files gnb did not write."""
         directory = self.gn.outdir / "packages"
         if directory.is_dir():
             for path in directory.iterdir():
