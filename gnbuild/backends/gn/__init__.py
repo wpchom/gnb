@@ -269,16 +269,33 @@ class GNBackend(ExternalBackend):
                 if not self._carried(targets, dep, inside, build)
             ]
 
-    def _carried(self, targets: dict, name: str, inside: set[str], build: Path) -> bool:
-        """Whether every object `name` produces is one the archive's `ar` already took."""
+    def _carried(
+        self, targets: dict, name: str, inside: set[str], build: Path,
+        seen: frozenset[str] = frozenset(),
+    ) -> bool:
+        """Whether everything `name` links is already inside the archive.
+
+        An aggregating `group` (and an empty `source_set`) links no file of its own: it is
+        carried when every dependency it links is. A target that links something other than
+        an own object — another archive, a system library, an unknown name — or sits on a
+        cycle is not, so the group is kept.
+        """
         target = targets.get(name)
-        if target is None:
+        if target is None or name in seen:
             return False
+        items = [item for item in (target.artifact, *target.libs) if item]
         objects = [
-            rel for item in (target.artifact, *target.libs)
+            rel for item in items
             if (rel := self._own_relative(item, build)) is not None and rel.endswith(".o")
         ]
-        return bool(objects) and all(item in inside for item in objects)
+        if objects:
+            return all(item in inside for item in objects)
+        if items or not target.link_deps:
+            return False
+        return all(
+            self._carried(targets, dep, inside, build, seen | {name})
+            for dep in target.link_deps
+        )
 
     @staticmethod
     def _own_relative(path: str, build: Path) -> str | None:

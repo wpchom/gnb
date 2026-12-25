@@ -1047,6 +1047,39 @@ class TestGNPackage:
         build(capsys, work / "out")  # would be "multiple definition" otherwise
         assert program(work / "out") == "3"
 
+    def test_a_complete_archive_does_not_link_a_group_it_took(self, capsys, work):
+        """An aggregating `group` has no objects of its own: all of its dependencies' objects
+        are inside the complete archive, so the group must not reach the consumer's link line
+        either."""
+        root = write_project(work / "app", "[versions.default.deps.star]\n")
+        write_files(root / "third_party" / "star", {
+            "BUILD.gn": (
+                'config("star_public") { include_dirs = [ "include" ] }\n'
+                'source_set("base") { sources = [ "base.c" ]\n'
+                '  public_configs = [ ":star_public" ]\n}\n'
+                'group("settings") { deps = [ ":base" ] }\n'
+                'static_library("star") {\n  complete_static_lib = true\n'
+                '  deps = [ ":settings" ]\n  public_configs = [ ":star_public" ]\n}\n'
+            ),
+            "include/star.h": "int star_level(void);\n",
+            "base.c": "int star_level(void) { return 3; }\n",
+        })
+        write_recipe(root / "packages", "star", {"1.0.0": ""},
+                     url=str(root / "third_party" / "star"),
+                     extra='[versions.default.exports]\nlibs = ["star"]\n')
+        write_files(root, {
+            "main.c": STAR_MAIN,
+            "BUILD.gn": 'gnb_package("star") {}\n\nexecutable("app") {\n'
+                        '  sources = [ "main.c" ]\n  deps = [ ":star" ]\n}\n',
+        })
+        assert gnb(capsys, "config", "out", "-b", root)[0] == 0
+        registered = (work / "out" / "packages" / "star" / "BUILD.gn").read_text()
+        group = registered[registered.index('group("star") {'):]
+        assert '":settings"' not in group.split("\n}")[0]  # the archive links alone
+        assert "base.o" not in group.split("\n}")[0]
+        build(capsys, work / "out")  # would be "multiple definition" otherwise
+        assert program(work / "out") == "3"
+
     def test_a_target_does_not_publish_what_a_package_dependency_published(
         self, capsys, work
     ):
