@@ -22,7 +22,22 @@ needs_bsdtar = pytest.mark.skipif(shutil.which("bsdtar") is None, reason="bsdtar
 needs_clang = pytest.mark.skipif(shutil.which("clang") is None, reason="clang not installed")
 needs_gn = pytest.mark.skipif(shutil.which("gn") is None, reason="gn not installed")
 needs_ninja = pytest.mark.skipif(shutil.which("ninja") is None, reason="ninja not installed")
-needs_cmake = pytest.mark.skipif(shutil.which("cmake") is None, reason="cmake not installed")
+
+
+def _cmake_supported() -> bool:
+    """CMake 4.3 and newer import CPS packages in `find_package`; gnb refuses older ones."""
+    if shutil.which("cmake") is None:
+        return False
+    version = subprocess.run(
+        ["cmake", "--version"], capture_output=True, text=True
+    ).stdout.split()[2]
+    major, minor = (int(part) for part in version.split(".")[:2])
+    return (major, minor) >= (4, 3)
+
+
+needs_cmake = pytest.mark.skipif(
+    not _cmake_supported(), reason="CMake 4.3 or newer is required"
+)
 needs_meson = pytest.mark.skipif(shutil.which("meson") is None, reason="meson not installed")
 needs_cc = pytest.mark.skipif(shutil.which("cc") is None, reason="no C compiler (cc)")
 needs_arm_gcc = pytest.mark.skipif(

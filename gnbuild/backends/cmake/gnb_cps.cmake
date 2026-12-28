@@ -15,7 +15,7 @@
 # static or header-only library) lands in default_components: it is what a package
 # exports unless `GNB_EXPORT_LIBS` names the exported targets (the recipe's
 # `exports.libs`).
-# Needs CMake >= 3.19 (cmake_language(DEFER)).
+# Needs CMake >= 4.3: `find_package` reads the `.cps` documents gnb writes for packages.
 
 if(NOT DEFINED GNB_CPS_DIR OR NOT DEFINED GNB_PACKAGE_NAME)
   return()  # someone configures the package by hand: nothing to write, no error

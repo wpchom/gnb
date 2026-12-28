@@ -384,6 +384,19 @@ class TestCMake:
         code, _, err = gnb(capsys, "config", "out", "-b", project)
         assert code == 2 and "cmake not found on PATH" in err
 
+    def test_an_old_cmake_is_refused(self, capsys, work, monkeypatch):
+        project = cmake_project(work)
+        fake = work / "bin"
+        write_files(fake, {"cmake": '#!/bin/sh\necho "cmake version 3.19.2"\n'})
+        (fake / "cmake").chmod(0o755)
+        real = utils.find_tool
+        monkeypatch.setattr(
+            utils, "find_tool",
+            lambda name: str(fake / "cmake") if name == "cmake" else real(name),
+        )
+        code, _, err = gnb(capsys, "config", "out", "-b", project)
+        assert code == 2 and "cmake 3.19 is too old" in err and "4.3 or newer" in err
+
     def test_a_header_only_package_needs_no_build(self, capsys, work):
         files = {
             "CMakeLists.txt": "cmake_minimum_required(VERSION 3.19)\nproject(h C)\n"
@@ -403,6 +416,37 @@ class TestCMake:
         assert "action(" not in (work / "out" / "packages" / "hdr" / "BUILD.gn").read_text()
         build(capsys, work / "out")
         assert program(work / "out") == "84"
+
+    def test_a_cmake_package_finds_its_gnb_dependency_through_find_package(
+        self, capsys, work
+    ):
+        """CMake's own `find_package` reads the dependency's `.cps` (CMake 4.3+): the
+        imported target carries the dependency's public requirements, and nothing of it
+        is on the package's configure command line."""
+        files = {
+            "CMakeLists.txt": (
+                "cmake_minimum_required(VERSION 3.19)\nproject(calc C)\n"
+                "find_package(star REQUIRED)\n"
+                "add_library(calc STATIC calc.c)\n"
+                "target_link_libraries(calc PUBLIC star::star)\n"
+            ),
+            "calc.c": '#include "star.h"\nint calc(void) { return star_level() + 1; }\n',
+        }
+        main = (
+            "#include <stdio.h>\nint calc(void);\n"
+            'int main(void) { printf("%d\\n", calc()); return 0; }\n'
+        )
+        project = write_native_project(
+            work / "app",
+            {"star": {"files": GN_STAR, "exports": 'libs = ["star"]'},
+             "calc": {"files": files, "entry": "CMakeLists.txt"}},
+            main, "[versions.default.deps.calc]\n",
+        )
+        recipe = project / "packages" / "c" / "calc" / "gnb.toml"
+        recipe.write_text(recipe.read_text() + '[versions."1.0.0".deps.star]\n')
+        assert gnb(capsys, "config", "out", "-b", project)[0] == 0
+        build(capsys, work / "out")
+        assert program(work / "out") == "2"  # star_level() is 1
 
 
 @needs_meson
@@ -2847,3 +2891,42 @@ group("default") {
         code, _, err = gnb(capsys, "config", "out", "-b", root)
         assert code == 2
         assert "'a'" in err and "'b'" in err and "vendor.o" in err
+
+    def test_a_cmake_package_finds_a_prebuilt_package_through_find_package(
+        self, capsys, work
+    ):
+        """A prebuilt package writes a `.cps` like any other: CMake's `find_package`
+        reads the vendor's include directory, define and both libraries from it."""
+        sdk = self.sdk(work)
+        root = write_project(work / "app", "[versions.default.deps.calc]\n")
+        write_files(root / "packages" / "v" / "vendor", {
+            "gnb.toml": (
+                'name = "vendor"\nkind = "library"\n'
+                f'[versions.default]\nurl = "{sdk}"\n[versions."1.0.0"]\n'
+                '[versions.default.exports]\nlibs = ["vendor"]\n'
+            ),
+            "BUILD.gn": self.BUILD_GN,
+        })
+        calc_src = root / "third_party" / "calc"
+        write_files(calc_src, {
+            "CMakeLists.txt": (
+                "cmake_minimum_required(VERSION 3.19)\nproject(calc C)\n"
+                "find_package(vendor REQUIRED)\n"
+                "add_library(calc STATIC calc.c)\n"
+                "target_link_libraries(calc PUBLIC vendor::vendor)\n"
+            ),
+            "calc.c": '#include "vendor.h"\nint calc(void) { return vendor_value(); }\n',
+        })
+        write_recipe(root / "packages", "calc", {"1.0.0": {"deps": {"vendor": "1.0.0"}}},
+                     url=str(calc_src), entry="CMakeLists.txt",
+                     extra='[versions.default.exports]\nlibs = ["calc"]\n')
+        write_files(root, {
+            "main.c": "#include <stdio.h>\nint calc(void);\n"
+                      'int main(void) { printf("%d\\n", calc()); return 0; }\n',
+            "BUILD.gn": 'gnb_package("vendor") {}\ngnb_package("calc") {}\n'
+                        'executable("app") {\n  sources = [ "main.c" ]\n'
+                        '  deps = [ ":calc" ]\n}\n',
+        })
+        assert gnb(capsys, "config", "out", "-b", root)[0] == 0
+        build(capsys, work / "out")
+        assert program(work / "out") == "42"  # vendor_value() needs helper_value()

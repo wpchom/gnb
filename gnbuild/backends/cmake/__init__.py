@@ -7,6 +7,7 @@ package's options.
 """
 
 import os
+import re
 from pathlib import Path
 
 from ... import GnbError, backends, resources, utils
@@ -16,6 +17,9 @@ from ..external import ExternalBackend
 from ..interface import Interface
 
 NO_SYSROOT_DIR = "gnb-no-sysroot"  # an empty directory standing in for a missing sysroot
+# CMake 4.3 is the first whose `find_package` reads the `.cps` documents gnb writes for
+# packages, so a CMake package's dependencies are found only with it or newer
+MIN_CMAKE_VERSION = (4, 3)
 
 
 def cmake_value(value: object) -> str:
@@ -35,6 +39,10 @@ class CMakeBackend(ExternalBackend):
         "CMAKE_C_COMPILER", "CMAKE_CXX_COMPILER", "CMAKE_AR", "CMAKE_SYSROOT",
         "CMAKE_C_COMPILER_LAUNCHER", "CMAKE_SYSTEM_NAME", "CMAKE_SYSTEM_PROCESSOR",
     )
+
+    def __init__(self, plan):
+        super().__init__(plan)
+        self._cmake_checked = False
 
     def configure_environment(self) -> tuple:
         """The base environment plus the target in CMake's own words, as the cache
@@ -78,11 +86,30 @@ class CMakeBackend(ExternalBackend):
     def flags(self, node: PackageNode, language_key: str) -> str:
         return " ".join(self.compile_flags(node, language_key))
 
+    def _cmake(self, name: str) -> str:
+        """The cmake executable, checked once for the minimum version the backend needs."""
+        cmake = backends.require_tool("cmake")
+        if not self._cmake_checked:
+            output = utils.run_command(
+                [cmake, "--version"], f"package {name!r}: cmake --version", stream=False
+            )
+            first = output.splitlines()[0] if output else ""
+            match = re.search(r"(\d+)\.(\d+)", first)
+            version = (int(match.group(1)), int(match.group(2))) if match else (0, 0)
+            if version < MIN_CMAKE_VERSION:
+                found = match.group(0) if match else first or "unknown"
+                raise GnbError(
+                    f"cmake {found} is too old; CMake "
+                    f"{MIN_CMAKE_VERSION[0]}.{MIN_CMAKE_VERSION[1]} or newer is required"
+                )
+            self._cmake_checked = True
+        return cmake
+
     def _run_configure(self, name: str, node: PackageNode, dropped: list[str]) -> None:
         source = Path(node.entry).parent
         toolchain, launcher = self.toolchain, self.launcher
         command = [
-            backends.require_tool("cmake"), "-G", "Ninja", "-S", str(source), "-B", node.builddir,
+            self._cmake(name), "-G", "Ninja", "-S", str(source), "-B", node.builddir,
             f"-DCMAKE_PROJECT_INCLUDE={resources.cmake_module()}",
             # what the injection writes and where; the CPS directory is the one
             # `find_package` searches (`<prefix>/<name>/cps/`) and `cps.read_cps` reads
